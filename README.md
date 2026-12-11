@@ -1,3 +1,16 @@
+<div align="center">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chanho4702/chanho4702/main/assets/brand/worktrack-wordmark-dark.svg"><img src="https://raw.githubusercontent.com/chanho4702/chanho4702/main/assets/brand/worktrack-wordmark-light.svg" alt="WorkTrack" height="56"></picture>
+
+**이슈·스프린트 관리 — 프로젝트·이슈 정본 서비스**
+
+<a href="https://github.com/chanho4702"><img src="https://img.shields.io/badge/part_of-Work-8FAEFF?style=flat-square&labelColor=121826" alt="part of Work"></a>
+<img src="https://img.shields.io/badge/WorkTrack-backend-4F63D8?style=flat-square&labelColor=121826" alt="WorkTrack backend">
+
+</div>
+
+---
+
 # alm-backend
 
 [![CI](https://github.com/chanho4702/alm-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/chanho4702/alm-backend/actions/workflows/ci.yml)
