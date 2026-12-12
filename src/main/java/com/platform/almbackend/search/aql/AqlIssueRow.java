@@ -132,6 +132,12 @@ public class AqlIssueRow {
     @Column(name = "triage_snoozed_until", insertable = false, updatable = false)
     private Instant triageSnoozedUntil;
 
+    @Column(name = "imported_reporter_name", length = 200, insertable = false, updatable = false)
+    private String importedReporterName;
+
+    @Column(name = "imported_source_url", length = 1000, insertable = false, updatable = false)
+    private String importedSourceUrl;
+
     @Column(nullable = false, insertable = false, updatable = false)
     private Instant createdAt;
 
@@ -148,7 +154,8 @@ public class AqlIssueRow {
         return new IssueResponse(id, key, projectId, title, description, type, status, priority,
                 assigneeId, reporterId, parentId, sprintId, dueDate, estimateHours, resolution, fixVersionId,
                 List.copyOf(labels), List.copyOf(componentIds), sortOrder, version, createdAt, updatedAt, archivedAt,
-                resolvedAt, startDate, storyPoints, flagged, effectiveTriageState());
+                resolvedAt, startDate, storyPoints, flagged, effectiveTriageState(),
+                importedReporterName, importedSourceUrl);
     }
 
     /** {@code Issue.effectiveTriageState}와 같은 판정 — 보류 시각이 지났으면 대기다 */

@@ -1234,6 +1234,12 @@ gateway-server ──REST/JWT──▶ alm-backend ──JPA──▶ PostgreSQL
   공개하지 않는다.
 - 없는 이슈의 gRPC 응답은 `NOT_FOUND`, 참조가 깨진 고아 이슈는 `FAILED_PRECONDITION`이다.
 
+## 이관 내부 API
+
+`/internal/alm/import/projects/{projectId}/**`는 migration-service만 부르는 내부 경로다(게이트웨이 라우트 없음, 공개 문서 제외).
+원본 id 매핑 `alm_import_origin`의 유일 제약이 재실행 중복을 막고, 마지막으로 가져온 값과 견줘 사람이 고친 필드는 덮지 않는다.
+이관은 알림·이벤트·자동화·웹훅을 내지 않는다. 계약 예시는 `src/test/resources/fixtures/alm-import-api/`이며 migration-service와 바이트가 같아야 한다.
+
 ## 환경 변수
 
 | 변수 | 기본값 | 용도 |
@@ -1255,6 +1261,8 @@ gateway-server ──REST/JWT──▶ alm-backend ──JPA──▶ PostgreSQL
 | `ALM_TRASH_RETENTION_DAYS` | `60` | 휴지통 보존 기간 — 이 기간이 지난 프로젝트를 자동으로 영구 삭제 |
 | `ALM_TRASH_PURGE_CRON` / `ALM_TRASH_PURGE_ENABLED` | `0 0 3 * * *` / `true` | 자동 비우기 시각·스위치(인스턴스가 여럿이면 한 곳에서만) |
 | `ORG_INTERNAL_URI` | `http://localhost:9130` | 플랫폼 메일 허브(org-service)의 내부 API 주소 |
+| `ALM_IMPORT_TOKEN` | (비어 있음) | 이관 엔진(migration-service)이 부르는 `/internal/alm/import/**`의 `X-Internal-Token`. 비면 이 경로를 전부 거부한다. `신,구` 쉼표 목록이면 회전 |
+| `ALM_IMPORT_MAX_ATTACHMENT_BYTES` | `1073741824` | 이관 첨부 하나의 상한(스트리밍 저장이라 화면 업로드 20MB 상한과 따로 둔다) |
 | `ORG_INTERNAL_TOKEN` | (비어 있음) | 내부 API 토큰(`X-Internal-Token`). 비면 이메일 알림 채널이 꺼진다(알림함만 남음) |
 | `ALM_PUBLIC_URL` | `http://localhost/alm` | 메일 본문 이슈 링크의 기본 주소 |
 | `platform.alm.automation.enabled` | `true` | 자동화 리스너 스위치(설치 단위로 통째로 끈다) |

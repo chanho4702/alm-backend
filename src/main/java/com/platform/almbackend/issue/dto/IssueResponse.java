@@ -69,7 +69,13 @@ public record IssueResponse(
         boolean flagged,
         @Schema(description = "트리아지 대기열 상태(V35) — PENDING·SNOOZED, 대기열 밖이면 null. 보류 시각이 지났으면 PENDING",
                 example = "PENDING")
-        String triageState
+        String triageState,
+        @Schema(description = "외부에서 가져온 이슈의 원래 보고자 이름(V48). 우리 구성원과 짝지어지지 않았을 때만 있고, 그때 reporterId는 0이다",
+                example = "Mia Krystof")
+        String importedReporterName,
+        @Schema(description = "외부에서 가져온 이슈의 원본 주소(V48). 우리가 만든 이슈면 null",
+                example = "https://example.atlassian.net/browse/ALM-42")
+        String importedSourceUrl
 ) {
     public static IssueResponse from(Issue issue) {
         return of(issue, issue.getLabels(), issue.getComponentIds());
@@ -87,6 +93,6 @@ public record IssueResponse(
                 issue.getEstimateHours(), issue.getResolution(), issue.getFixVersionId(), List.copyOf(labels), List.copyOf(componentIds), issue.getSortOrder(),
                 issue.getVersion(), issue.getCreatedAt(), issue.getUpdatedAt(), issue.getArchivedAt(),
                 issue.getResolvedAt(), issue.getStartDate(), issue.getStoryPoints(), issue.isFlagged(),
-                issue.effectiveTriageState(Instant.now()));
+                issue.effectiveTriageState(Instant.now()), issue.getImportedReporterName(), issue.getImportedSourceUrl());
     }
 }

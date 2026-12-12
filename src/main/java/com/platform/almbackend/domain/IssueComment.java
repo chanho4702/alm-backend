@@ -36,6 +36,19 @@ public class IssueComment {
     @Column(name = "updated_at")
     private Instant updatedAt;
 
+    /** 외부 이관 — 우리 구성원과 짝지어지지 않은 원래 작성자 이름(V48). 있으면 authorId는 0이다 */
+    @Column(name = "imported_author_name", length = 200, updatable = false)
+    private String importedAuthorName;
+
+    /** 외부 이관 — 원래 작성·수정 시각을 그대로 둔다 */
+    public static IssueComment imported(long issueId, long authorId, String authorName, String body,
+                                        Instant createdAt, Instant updatedAt) {
+        IssueComment comment = of(issueId, authorId, body, createdAt);
+        comment.importedAuthorName = authorName;
+        comment.updatedAt = updatedAt;
+        return comment;
+    }
+
     public static IssueComment of(long issueId, long authorId, String body, Instant createdAt) {
         IssueComment comment = new IssueComment();
         comment.issueId = issueId;

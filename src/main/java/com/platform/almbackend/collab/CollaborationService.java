@@ -38,14 +38,18 @@ public class CollaborationService {
     private final NotificationService notifications;
     private final IssueActivityService activityLog;
 
-    public record CommentResponse(long id, long issueId, long authorId, String body, Instant createdAt, Instant updatedAt) {
+    public record CommentResponse(long id, long issueId, long authorId, String body, Instant createdAt, Instant updatedAt,
+                                  /* 외부에서 가져온 댓글의 원래 작성자(V48) — 있으면 authorId는 0 */ String importedAuthorName) {
         static CommentResponse from(IssueComment c) {
-            return new CommentResponse(c.getId(), c.getIssueId(), c.getAuthorId(), c.getBody(), c.getCreatedAt(), c.getUpdatedAt());
+            return new CommentResponse(c.getId(), c.getIssueId(), c.getAuthorId(), c.getBody(), c.getCreatedAt(), c.getUpdatedAt(),
+                    c.getImportedAuthorName());
         }
     }
-    public record WorklogResponse(long id, long issueId, long authorId, BigDecimal hours, String comment, LocalDate workedOn, Instant createdAt) {
+    public record WorklogResponse(long id, long issueId, long authorId, BigDecimal hours, String comment, LocalDate workedOn, Instant createdAt,
+                                  String importedAuthorName) {
         static WorklogResponse from(Worklog w) {
-            return new WorklogResponse(w.getId(), w.getIssueId(), w.getAuthorId(), w.getHours(), w.getComment(), w.getWorkedOn(), w.getCreatedAt());
+            return new WorklogResponse(w.getId(), w.getIssueId(), w.getAuthorId(), w.getHours(), w.getComment(), w.getWorkedOn(), w.getCreatedAt(),
+                    w.getImportedAuthorName());
         }
     }
     // ── 코멘트 ──
@@ -114,7 +118,8 @@ public class CollaborationService {
     }
 
     /** 프로젝트 워크로그(가젯·리포트) — 활성 이슈의 기록만, 이슈 키를 붙여 준다 */
-    public record ProjectWorklogRow(long id, long issueId, String issueKey, long authorId, BigDecimal hours, String comment, LocalDate workedOn) {}
+    public record ProjectWorklogRow(long id, long issueId, String issueKey, long authorId, BigDecimal hours, String comment, LocalDate workedOn,
+                                    String importedAuthorName) {}
 
     @Transactional(readOnly = true)
     public List<ProjectWorklogRow> projectWorklogs(long userId, long projectId, LocalDate since, LocalDate until) {
@@ -127,7 +132,7 @@ public class CollaborationService {
         LocalDate to = until == null ? LocalDate.of(9999, 12, 31) : until;
         return worklogs.findByIssueIdInAndWorkedOnBetweenOrderByWorkedOnAscIdAsc(keys.keySet(), from, to).stream()
                 .map(w -> new ProjectWorklogRow(w.getId(), w.getIssueId(), keys.get(w.getIssueId()), w.getAuthorId(),
-                        w.getHours(), w.getComment(), w.getWorkedOn()))
+                        w.getHours(), w.getComment(), w.getWorkedOn(), w.getImportedAuthorName()))
                 .toList();
     }
 

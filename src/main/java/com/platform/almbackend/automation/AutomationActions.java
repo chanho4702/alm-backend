@@ -18,7 +18,8 @@ class AutomationActions {
             case AutomationSpec.ASSIGN -> {
                 Issue issue = ops.require(issueId);
                 Long assignee = switch (action.assignee()) {
-                    case "reporter" -> issue.getReporterId();
+                    // 외부에서 가져온 이슈는 보고자가 우리 구성원이 아닐 수 있다(reporterId 0, V48) — 없는 사람에게 배정하지 않는다
+                    case "reporter" -> issue.getReporterId() > 0 ? issue.getReporterId() : null;
                     case "user" -> action.userId();
                     default -> null;
                 };

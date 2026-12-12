@@ -41,6 +41,15 @@ public class Worklog {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    /** 외부 이관 — 우리 구성원과 짝지어지지 않은 원래 작성자 이름(V48). 있으면 authorId는 0이다 */
+    @Column(name = "imported_author_name", length = 200, updatable = false)
+    private String importedAuthorName;
+
+    public Worklog withImportedAuthor(String name) {
+        this.importedAuthorName = name;
+        return this;
+    }
+
     public static Worklog of(long issueId, long authorId, BigDecimal hours, String comment,
                              LocalDate workedOn, Instant createdAt) {
         Worklog worklog = new Worklog();

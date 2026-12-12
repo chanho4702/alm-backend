@@ -145,6 +145,14 @@ public class Issue {
     @Column(nullable = false)
     private Integer version;
 
+    /** 외부 이관 — 우리 구성원과 짝지어지지 않은 원래 보고자 이름(V48). 있으면 reporterId는 0이다 */
+    @Column(name = "imported_reporter_name", length = 200, updatable = false)
+    private String importedReporterName;
+
+    /** 외부 이관 — 원본 이슈 주소(V48) */
+    @Column(name = "imported_source_url", length = 1000, updatable = false)
+    private String importedSourceUrl;
+
     @CreationTimestamp
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
@@ -204,6 +212,12 @@ public class Issue {
         issue.sortOrder = sortOrder;
         issue.version = 1;
         return issue;
+    }
+
+    /** 외부 이관이 만든 이슈의 출처 — 저장 전에 한 번만 적는다 */
+    public void markImported(String reporterName, String sourceUrl) {
+        this.importedReporterName = reporterName;
+        this.importedSourceUrl = sourceUrl;
     }
 
     /** 설정 변경 이관 — 상태만 바꾸고 버전은 올리지 않는다(사용자 편집이 아니다) */

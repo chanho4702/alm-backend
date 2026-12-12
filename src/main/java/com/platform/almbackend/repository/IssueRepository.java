@@ -70,7 +70,7 @@ public interface IssueRepository extends JpaRepository<Issue, Long>, JpaSpecific
             select distinct u from (
                 select assignee_id as u from issue where assignee_id is not null
                 union
-                select reporter_id as u from issue
+                select reporter_id as u from issue where reporter_id > 0
             ) participants
             """, nativeQuery = true)
     List<Long> findParticipantUserIds();

@@ -17,12 +17,12 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @RequiredArgsConstructor
-class IssueLocks {
+public class IssueLocks {
     private final IssueRepository issues;
     private final ProjectRepository projects;
     private final EntityManager entityManager;
 
-    Issue requireIssue(long issueId) {
+    public Issue requireIssue(long issueId) {
         return issues.findById(issueId)
                 .orElseThrow(() -> new NotFoundException("이슈를 찾을 수 없습니다: " + issueId));
     }
@@ -32,14 +32,14 @@ class IssueLocks {
      * 프로젝트를 올려 두므로 {@code select ... for update}만으로는 낡은 카운터를 그대로 돌려받는다 —
      * 잠근 뒤 DB 값으로 다시 읽는다({@link #refreshForUpdate}).
      */
-    Project lockProject(long projectId) {
+    public Project lockProject(long projectId) {
         Project project = projects.findById(projectId)
                 .orElseThrow(() -> new NotFoundException("프로젝트를 찾을 수 없습니다: " + projectId));
         return refreshForUpdate(project, "프로젝트를 찾을 수 없습니다: " + projectId);
     }
 
     /** 이슈 행 잠금 — 버전 비교는 반드시 잠근 뒤 다시 읽은 값으로 한다 */
-    Issue lockIssue(long issueId) {
+    public Issue lockIssue(long issueId) {
         return refreshForUpdate(requireIssue(issueId), "이슈를 찾을 수 없습니다: " + issueId);
     }
 

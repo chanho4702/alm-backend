@@ -48,6 +48,15 @@ public class IssueAttachment {
     @Column(name = "uploaded_by", nullable = false, updatable = false)
     private Long uploadedBy;
 
+    /** 외부 이관 — 우리 구성원과 짝지어지지 않은 원래 올린 사람 이름(V48). 있으면 uploadedBy는 0이다 */
+    @Column(name = "imported_uploader_name", length = 200, updatable = false)
+    private String importedUploaderName;
+
+    public IssueAttachment withImportedUploader(String name) {
+        this.importedUploaderName = name;
+        return this;
+    }
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

@@ -143,7 +143,7 @@ public class NotificationService {
                                 Collection<Long> userIds, String message) {
         Set<Long> targets = new LinkedHashSet<>();
         if (assignee && issue.getAssigneeId() != null) targets.add(issue.getAssigneeId());
-        if (reporter) targets.add(issue.getReporterId());
+        if (reporter && issue.getReporterId() > 0) targets.add(issue.getReporterId()); // 0 = 가져온 이슈의 우리 구성원이 아닌 보고자
         if (watcherSet) {
             for (IssueWatcher watcher : watchers.findByIssueIdOrderByCreatedAtAsc(issue.getId())) targets.add(watcher.getUserId());
         }
