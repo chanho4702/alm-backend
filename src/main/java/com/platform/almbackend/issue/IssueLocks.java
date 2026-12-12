@@ -38,6 +38,16 @@ public class IssueLocks {
         return refreshForUpdate(project, "프로젝트를 찾을 수 없습니다: " + projectId);
     }
 
+    /**
+     * 프로젝트 행 공유 잠금 — 보관·휴지통 이동과 번호 발급은 기다리게 하고, 서로 다른 이슈에 쓰는 요청끼리는 막지 않는다.
+     * 같은 트랜잭션에서 {@link #lockProject}로 올리지 않는다(둘이 함께 올리면 교착이다).
+     */
+    public Project shareProject(long projectId) {
+        Project project = projects.findById(projectId)
+                .orElseThrow(() -> new NotFoundException("프로젝트를 찾을 수 없습니다: " + projectId));
+        return refresh(project, LockModeType.PESSIMISTIC_READ, "프로젝트를 찾을 수 없습니다: " + projectId);
+    }
+
     /** 이슈 행 잠금 — 버전 비교는 반드시 잠근 뒤 다시 읽은 값으로 한다 */
     public Issue lockIssue(long issueId) {
         return refreshForUpdate(requireIssue(issueId), "이슈를 찾을 수 없습니다: " + issueId);
@@ -49,8 +59,12 @@ public class IssueLocks {
      * 커밋한 version·카운터를 못 보고 expectedVersion 검사를 통과시키거나(남의 저장 덮어쓰기) 번호를 겹치게 한다.
      */
     private <T> T refreshForUpdate(T entity, String notFoundMessage) {
+        return refresh(entity, LockModeType.PESSIMISTIC_WRITE, notFoundMessage);
+    }
+
+    private <T> T refresh(T entity, LockModeType mode, String notFoundMessage) {
         try {
-            entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE);
+            entityManager.refresh(entity, mode);
         } catch (EntityNotFoundException e) {
             throw new NotFoundException(notFoundMessage);
         }

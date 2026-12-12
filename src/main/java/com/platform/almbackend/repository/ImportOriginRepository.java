@@ -13,7 +13,7 @@ public interface ImportOriginRepository extends JpaRepository<ImportOrigin, Long
     List<ImportOrigin> findByProjectIdAndKindAndImportKeyIn(long projectId, ImportOrigin.Kind kind, Collection<String> importKeys);
 
     /** 링크 반대편은 다른 프로젝트로 가져온 이슈일 수 있다 */
-    List<ImportOrigin> findByKindAndImportKeyIn(ImportOrigin.Kind kind, Collection<String> importKeys);
+    List<ImportOrigin> findByProjectIdNotAndKindAndImportKeyIn(long projectId, ImportOrigin.Kind kind, Collection<String> importKeys);
 
     List<ImportOrigin> findByProjectIdAndKindAndTargetIdIn(long projectId, ImportOrigin.Kind kind, Collection<Long> targetIds);
 }

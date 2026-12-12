@@ -37,8 +37,8 @@ public final class ImportDtos {
                               long maxAttachmentBytes, Long storageFreeBytes) {}
 
     public record KeyCheckRequest(
-            @NotNull(message = "numbers가 필요합니다") @Size(max = 1000, message = "한 번에 1000개까지 확인합니다") List<Long> numbers,
-            @NotNull(message = "importKeys가 필요합니다") @Size(max = 1000, message = "한 번에 1000개까지 확인합니다") List<String> importKeys) {}
+            @NotNull(message = "numbers가 필요합니다") @Size(max = 1000, message = "한 번에 1000개까지 확인합니다") List<@NotNull(message = "빈 번호가 있습니다") Long> numbers,
+            @NotNull(message = "importKeys가 필요합니다") @Size(max = 1000, message = "한 번에 1000개까지 확인합니다") List<@NotNull(message = "빈 원본 키가 있습니다") String> importKeys) {}
     /** importKey는 이관으로 생긴 이슈일 때만 있다 */
     public record Taken(long number, String key, String importKey) {}
     public record Imported(String importKey, long issueId) {}
@@ -82,7 +82,7 @@ public final class ImportDtos {
             @NotNull(message = "작성 시각이 필요합니다") Instant createdAt,
             Instant updatedAt) {}
     public record CommentsRequest(
-            @NotNull(message = "items가 필요합니다") @Size(max = 100, message = "한 번에 100개까지 보냅니다") List<@Valid CommentItem> items) {}
+            @NotNull(message = "items가 필요합니다") @Size(max = 100, message = "한 번에 100개까지 보냅니다") List<@NotNull(message = "빈 항목이 있습니다") @Valid CommentItem> items) {}
 
     public record WorklogItem(
             @NotBlank(message = "importKey가 필요합니다") @Size(max = 200, message = "importKey가 너무 깁니다") String importKey,
@@ -94,7 +94,7 @@ public final class ImportDtos {
             @NotNull(message = "작업일이 필요합니다") LocalDate workedOn,
             @NotNull(message = "기록 시각이 필요합니다") Instant createdAt) {}
     public record WorklogsRequest(
-            @NotNull(message = "items가 필요합니다") @Size(max = 100, message = "한 번에 100개까지 보냅니다") List<@Valid WorklogItem> items) {}
+            @NotNull(message = "items가 필요합니다") @Size(max = 100, message = "한 번에 100개까지 보냅니다") List<@NotNull(message = "빈 항목이 있습니다") @Valid WorklogItem> items) {}
 
     public record ItemResult(String importKey, Outcome outcome, long targetId) {}
     public record ItemsResponse(List<ItemResult> items) {}
@@ -115,8 +115,8 @@ public final class ImportDtos {
             @NotBlank(message = "targetKey가 필요합니다") String targetKey,
             @NotBlank(message = "링크 종류가 필요합니다") String type) {}
     public record RelationsRequest(
-            @NotNull(message = "parents가 필요합니다") @Size(max = 500, message = "한 번에 500개까지 보냅니다") List<@Valid ParentItem> parents,
-            @NotNull(message = "links가 필요합니다") @Size(max = 500, message = "한 번에 500개까지 보냅니다") List<@Valid LinkItem> links) {}
+            @NotNull(message = "parents가 필요합니다") @Size(max = 500, message = "한 번에 500개까지 보냅니다") List<@NotNull(message = "빈 항목이 있습니다") @Valid ParentItem> parents,
+            @NotNull(message = "links가 필요합니다") @Size(max = 500, message = "한 번에 500개까지 보냅니다") List<@NotNull(message = "빈 항목이 있습니다") @Valid LinkItem> links) {}
 
     /** MISSING 한쪽이 아직 없음 · REJECTED 순환처럼 규칙에 걸림 · KEPT 사람이 고쳐 그대로 둠 · DELETED 사람이 지움 */
     public enum RelationOutcome { CREATED, UNCHANGED, MISSING, REJECTED, KEPT, DELETED }

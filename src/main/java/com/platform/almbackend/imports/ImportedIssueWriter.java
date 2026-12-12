@@ -24,15 +24,19 @@ import com.platform.almbackend.imports.ImportDtos.RelationOutcome;
 import com.platform.almbackend.imports.ImportDtos.RelationsRequest;
 import com.platform.almbackend.imports.ImportDtos.RelationsResponse;
 import com.platform.almbackend.issue.IssueLocks;
+import com.platform.almbackend.permission.AlmAction;
+import com.platform.almbackend.project.ProjectService;
 import com.platform.almbackend.repository.ComponentRepository;
 import com.platform.almbackend.repository.ImportOriginRepository;
 import com.platform.almbackend.repository.IssueLinkRepository;
 import com.platform.almbackend.repository.IssueRepository;
 import com.platform.almbackend.repository.LinkTypeDefRepository;
+import com.platform.almbackend.repository.ProjectRepository;
 import com.platform.almbackend.repository.ProjectVersionRepository;
 import com.platform.almbackend.settings.SchemeService;
 import com.platform.almbackend.settings.SettingsBody;
 import com.platform.common.error.ConflictException;
+import com.platform.common.error.NotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -73,6 +77,8 @@ public class ImportedIssueWriter {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final BigDecimal MIN_HOURS = new BigDecimal("0.01");
     private static final String PARENT = "parentId";
+    /** 만들 때의 키 — 이슈가 지워지거나 원본 번호가 바뀌어도 "어느 이슈였나"에 답한다 */
+    private static final String KEY = "key";
     private static final String TYPE = "type";
     private static final String STATUS = "status";
     private static final String DESCRIPTION = "description";
@@ -89,11 +95,12 @@ public class ImportedIssueWriter {
     private final IssueChangeLogService changeLog;
     private final IssueActivityService activity;
     private final JdbcTemplate jdbc;
+    private final ProjectService projectService;
+    private final ProjectRepository projects;
 
     public IssueResult upsert(long actorId, long projectId, String source, String importKey, IssueRequest request) {
-        support.requireWritable(projectId);
         // 프로젝트 행 잠금 — 번호·정렬 순서와 "같은 원본 키가 동시에 두 번"을 한 줄로 세운다
-        Project project = locks.lockProject(projectId);
+        Project project = support.lockWritable(projectId);
         Optional<ImportOrigin> known =
                 origins.findByProjectIdAndKindAndImportKey(projectId, ImportOrigin.Kind.ISSUE, importKey);
         return known.isPresent()
@@ -125,6 +132,7 @@ public class ImportedIssueWriter {
         changeLog.recordCreated(actorId, issue);
         activity.record(issue.getId(), actorId, "imported", "외부에서 가져옴: " + key, now);
         Map<String, String> remembered = next.canonical();
+        remembered.put(KEY, key);
         if (request.description() != null) remembered.put(DESCRIPTION, digest(description));
         origins.saveAndFlush(ImportOrigin.of(projectId, source, ImportOrigin.Kind.ISSUE, importKey,
                 issue.getId(), issue.getId(), write(remembered), now));
@@ -138,16 +146,17 @@ public class ImportedIssueWriter {
     private IssueResult update(long actorId, Project project, ImportOrigin origin, IssueRequest request) {
         long projectId = project.getId();
         long issueId = origin.getTargetId();
-        if (issues.findById(issueId).isEmpty()) {
+        Map<String, String> base = read(origin.getLastValues());
+        Issue issue;
+        try {
+            issue = locks.lockIssue(issueId);
+        } catch (NotFoundException e) {
             boolean archived = issues.findArchivedById(issueId).isPresent();
-            return new IssueResult(archived ? Outcome.ARCHIVED : Outcome.DELETED, issueId,
-                    project.getKey() + "-" + request.number(), List.of());
+            return new IssueResult(archived ? Outcome.ARCHIVED : Outcome.DELETED, issueId, base.get(KEY), List.of());
         }
-        Issue issue = locks.lockIssue(issueId);
         Instant previousUpdatedAt = issue.getUpdatedAt();
         Instant previousResolvedAt = issue.getResolvedAt();
         String previousStatus = issue.getStatus();
-        Map<String, String> base = read(origin.getLastValues());
         Map<String, String> current = Values.of(issue).canonical();
         Values next = values(projectId, request);
         Map<String, String> incoming = next.canonical();
@@ -231,16 +240,17 @@ public class ImportedIssueWriter {
     // ── 상위 이슈·링크 ──
 
     /** 모든 이슈를 만든 뒤에 잇는다 — 원본에서 온 순서와 무관하게 */
-    public RelationsResponse relate(long projectId, String source, RelationsRequest request) {
-        support.requireWritable(projectId);
-        locks.lockProject(projectId);
+    public RelationsResponse relate(long actorId, long projectId, String source, RelationsRequest request) {
+        // 권한 확인은 org-service를 부른다 — 프로젝트 행을 잠그기 전에 끝낸다
+        Map<String, Long> outside = outsideIssues(actorId, projectId, request.links());
+        support.lockWritable(projectId);
         List<ParentResult> parents = new ArrayList<>();
         for (ParentItem item : request.parents()) {
             parents.add(new ParentResult(item.childKey(), parent(projectId, item)));
         }
         List<LinkResult> linked = new ArrayList<>();
         for (LinkItem item : request.links()) {
-            linked.add(new LinkResult(item.importKey(), link(projectId, source, item)));
+            linked.add(new LinkResult(item.importKey(), link(projectId, source, item, outside)));
         }
         return new RelationsResponse(parents, linked);
     }
@@ -273,7 +283,11 @@ public class ImportedIssueWriter {
         return outcome;
     }
 
-    private RelationOutcome link(long projectId, String source, LinkItem item) {
+    /**
+     * 링크의 한쪽은 반드시 이 프로젝트로 가져온 이슈다. 다른 쪽은 이 프로젝트이거나, 실행한 사람이 화면에서 같은 링크를
+     * 걸 수 있는 프로젝트여야 한다. 둘 다 아니면 "아직 없음"이다 — 볼 수 없는 이슈가 있다는 사실도 알리지 않는다.
+     */
+    private RelationOutcome link(long projectId, String source, LinkItem item, Map<String, Long> outside) {
         Optional<ImportOrigin> known =
                 origins.findByProjectIdAndKindAndImportKey(projectId, ImportOrigin.Kind.LINK, item.importKey());
         if (known.isPresent()) {
@@ -281,28 +295,68 @@ public class ImportedIssueWriter {
         }
         LinkTypeDef type = linkTypes.findById(item.type())
                 .orElseThrow(() -> new IllegalArgumentException("없는 링크 종류입니다: " + item.type()));
-        Long from = linkedIssue(projectId, item.sourceKey());
-        Long to = linkedIssue(projectId, item.targetKey());
+        Long from = localIssue(projectId, item.sourceKey());
+        Long to = localIssue(projectId, item.targetKey());
+        if (from == null && to == null) return RelationOutcome.MISSING;
+        if (from == null) from = outside.get(outsideKey(AlmAction.EDIT, item.sourceKey()));
+        if (to == null) to = outside.get(outsideKey(AlmAction.VIEW, item.targetKey()));
         if (from == null || to == null) return RelationOutcome.MISSING;
-        if (from.equals(to)) return RelationOutcome.REJECTED;
-        Optional<IssueLink> existing = links.findBySourceIdOrTargetId(from, from).stream()
+        long sourceId = from;
+        long targetId = to;
+        if (sourceId == targetId) return RelationOutcome.REJECTED;
+        Optional<IssueLink> existing = links.findBySourceIdOrTargetId(sourceId, sourceId).stream()
                 .filter(l -> l.getType().equals(type.getId()))
-                .filter(l -> l.getSourceId().equals(from) && l.getTargetId().equals(to)
-                        || type.isSymmetric() && l.getSourceId().equals(to) && l.getTargetId().equals(from))
+                .filter(l -> l.getSourceId() == sourceId && l.getTargetId() == targetId
+                        || type.isSymmetric() && l.getSourceId() == targetId && l.getTargetId() == sourceId)
                 .findFirst();
-        IssueLink link = existing.orElseGet(() -> links.saveAndFlush(IssueLink.of(from, to, type.getId())));
+        IssueLink link = existing.orElseGet(() -> links.saveAndFlush(IssueLink.of(sourceId, targetId, type.getId())));
         origins.saveAndFlush(ImportOrigin.of(projectId, source, ImportOrigin.Kind.LINK, item.importKey(),
-                link.getId(), from, "{}", ImportSupport.now()));
+                link.getId(), sourceId, "{}", ImportSupport.now()));
         return existing.isEmpty() ? RelationOutcome.CREATED : RelationOutcome.UNCHANGED;
     }
 
-    /** 같은 프로젝트로 온 이슈가 먼저다. 다른 프로젝트로 온 이슈는 하나로 정해질 때만 잇는다 */
-    private Long linkedIssue(long projectId, String importKey) {
-        List<ImportOrigin> found = origins.findByKindAndImportKeyIn(ImportOrigin.Kind.ISSUE, List.of(importKey));
-        ImportOrigin origin = found.stream().filter(o -> o.getProjectId() == projectId).findFirst()
-                .orElse(found.size() == 1 ? found.get(0) : null);
-        return origin == null || issues.findById(origin.getTargetId()).isEmpty() ? null : origin.getTargetId();
+    private Long localIssue(long projectId, String importKey) {
+        return origins.findByProjectIdAndKindAndImportKey(projectId, ImportOrigin.Kind.ISSUE, importKey)
+                .map(ImportOrigin::getTargetId).filter(id -> issues.findById(id).isPresent()).orElse(null);
     }
+
+    /**
+     * 다른 프로젝트로 가져온 이슈 가운데 실행한 사람이 이을 수 있는 것. 화면의 링크 추가와 같은 규칙이다
+     * ({@code IssueLinkService.addLink}): 출발 쪽은 편집, 도착 쪽은 보기. 후보가 하나로 정해질 때만 담는다.
+     */
+    private Map<String, Long> outsideIssues(long actorId, long projectId, List<LinkItem> items) {
+        Map<String, Long> allowed = new HashMap<>();
+        if (items.isEmpty()) return allowed;
+        Set<String> keys = new LinkedHashSet<>();
+        for (LinkItem item : items) {
+            keys.add(item.sourceKey());
+            keys.add(item.targetKey());
+        }
+        Map<String, List<ImportOrigin>> found = new HashMap<>();
+        // 이 프로젝트의 행은 여기서 읽지 않는다 — 잠그기 전 값이 영속성 컨텍스트에 남으면 잠근 뒤에도 낡은 값을 본다
+        for (ImportOrigin origin : origins.findByProjectIdNotAndKindAndImportKeyIn(projectId, ImportOrigin.Kind.ISSUE, keys)) {
+            found.computeIfAbsent(origin.getImportKey(), k -> new ArrayList<>()).add(origin);
+        }
+        Map<String, Boolean> decided = new HashMap<>();
+        for (AlmAction action : List.of(AlmAction.EDIT, AlmAction.VIEW)) {
+            found.forEach((key, candidates) -> {
+                List<Long> reachable = candidates.stream()
+                        .filter(o -> decided.computeIfAbsent(action + ":" + o.getProjectId(),
+                                k -> reachable(actorId, o.getProjectId(), action)))
+                        .map(ImportOrigin::getTargetId).filter(id -> issues.findById(id).isPresent()).toList();
+                if (reachable.size() == 1) allowed.put(outsideKey(action, key), reachable.get(0));
+            });
+        }
+        return allowed;
+    }
+
+    private boolean reachable(long actorId, long projectId, AlmAction action) {
+        if (action == AlmAction.VIEW) return projectService.canView(actorId, projectId);
+        return projectService.hasGrant(actorId, projectId, action)
+                && projects.findById(projectId).filter(p -> !p.isArchived()).isPresent();
+    }
+
+    private static String outsideKey(AlmAction action, String importKey) { return action + ":" + importKey; }
 
     // ── 값 풀기 ──
 
@@ -311,7 +365,8 @@ public class ImportedIssueWriter {
         v.title = request.title().strip();
         v.type = request.type();
         v.status = request.status();
-        v.priority = request.priority();
+        // 레지스트리 id와 같은 모양으로 — 대소문자만 다른 값이 저장되거나 "바뀜"으로 보이지 않게 한다
+        v.priority = request.priority().strip().toLowerCase(Locale.ROOT);
         v.assigneeId = request.assigneeId();
         v.dueDate = request.dueDate();
         // DB는 0보다 큰 값만 받는다 — 0시간은 "예상 없음", 30초 같은 아주 작은 값은 최소 단위로

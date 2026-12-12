@@ -63,7 +63,7 @@ public class ImportController {
     private final ImportedAttachmentWriter attachments;
 
     public record AttachmentLookupRequest(
-            @NotNull(message = "importKeys가 필요합니다") @Size(max = 1000, message = "한 번에 1000개까지 확인합니다") List<String> importKeys) {}
+            @NotNull(message = "importKeys가 필요합니다") @Size(max = 1000, message = "한 번에 1000개까지 확인합니다") List<@NotNull(message = "빈 원본 키가 있습니다") String> importKeys) {}
     public record AttachmentLookupResponse(Map<String, AttachmentResult> items) {}
 
     @GetMapping
@@ -125,9 +125,10 @@ public class ImportController {
     }
 
     @PutMapping("/relations")
-    public RelationsResponse relations(@PathVariable long projectId, @RequestHeader(SOURCE) String source,
+    public RelationsResponse relations(@PathVariable long projectId, @RequestHeader(ACTOR) String actor,
+                                       @RequestHeader(SOURCE) String source,
                                        @Valid @RequestBody RelationsRequest request) {
-        return issues.relate(projectId, source(source), request);
+        return issues.relate(actor(actor), projectId, source(source), request);
     }
 
     @GetMapping("/stats")

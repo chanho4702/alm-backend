@@ -1,7 +1,6 @@
 package com.platform.almbackend.imports;
 
 import com.platform.almbackend.attachment.AttachmentStorage;
-import com.platform.almbackend.domain.AuditLog;
 import com.platform.almbackend.domain.ImportOrigin;
 import com.platform.almbackend.domain.IssueResolution;
 import com.platform.almbackend.domain.IssueTypeDef;
@@ -20,7 +19,6 @@ import com.platform.almbackend.imports.ImportDtos.StatusInfo;
 import com.platform.almbackend.imports.ImportDtos.Taken;
 import com.platform.almbackend.realtime.RealtimeBus;
 import com.platform.almbackend.realtime.RealtimeSignal;
-import com.platform.almbackend.repository.AuditLogRepository;
 import com.platform.almbackend.repository.ImportOriginRepository;
 import com.platform.almbackend.settings.RegistryService;
 import com.platform.almbackend.settings.SchemeService;
@@ -55,7 +53,6 @@ public class ImportProjectService {
     private final ImportOriginRepository origins;
     private final AttachmentStorage storage;
     private final ImportedAttachmentWriter attachments;
-    private final AuditLogRepository audit;
     private final ObjectProvider<RealtimeBus> realtime;
     private final JdbcTemplate jdbc;
 
@@ -131,18 +128,19 @@ public class ImportProjectService {
         Long bytes = jdbc.queryForObject("select coalesce(sum(a.size_bytes), 0) from alm_import_origin o "
                         + "join issue_attachment a on a.id = o.target_id "
                         + "where o.project_id = ? and o.source = ? and o.kind = 'ATTACHMENT'", Long.class, projectId, source);
+        Long watchers = jdbc.queryForObject("select count(*) from alm_import_origin o "
+                        + "join issue_watcher w on w.issue_id = o.issue_id and w.user_id = o.target_id "
+                        + "where o.project_id = ? and o.source = ? and o.kind = 'WATCHER'", Long.class, projectId, source);
         return new Stats(issue[1], comment[1], attachment[1], bytes == null ? 0 : bytes,
                 count(projectId, source, "WORKLOG", "worklog")[1], count(projectId, source, "LINK", "issue_link")[1],
-                count(projectId, source, "WATCHER", null)[1],
+                watchers == null ? 0 : watchers,
                 new Missing(issue[0] - issue[1], comment[0] - comment[1], attachment[0] - attachment[1]));
     }
 
     /** {가져온 적 있는 수, 지금 있는 수}. table은 이 클래스의 상수만 온다 */
     private long[] count(long projectId, String source, String kind, String table) {
-        String join = table == null ? "" : " left join " + table + " t on t.id = o.target_id";
-        String alive = table == null ? "count(*)" : "count(t.id)";
-        return jdbc.queryForObject("select count(*), " + alive + " from alm_import_origin o" + join
-                        + " where o.project_id = ? and o.source = ? and o.kind = ?",
+        return jdbc.queryForObject("select count(*), count(t.id) from alm_import_origin o left join " + table
+                        + " t on t.id = o.target_id where o.project_id = ? and o.source = ? and o.kind = ?",
                 (rs, i) -> new long[] {rs.getLong(1), rs.getLong(2)}, projectId, source, kind);
     }
 
@@ -154,12 +152,13 @@ public class ImportProjectService {
     public void complete(long actorId, long projectId, CompleteRequest request) {
         Project project = support.requireWritable(projectId);
         String eventId = "import-" + request.runId();
-        Long existing = jdbc.queryForObject("select count(*) from audit_log where event_id = ?", Long.class, eventId);
-        if (existing == null || existing == 0) {
-            audit.save(AuditLog.of(eventId, "ISSUES_IMPORTED", actorId, projectId, project.getKey(),
-                    "외부 이관: 이슈 " + request.issues() + " · 댓글 " + request.comments() + " · 첨부 " + request.attachments()
-                            + " · 실패 " + request.failed(), ImportSupport.now()));
-        }
+        // 나란히 온 마감은 유니크 제약이 가른다 — 줄을 남긴 쪽만 신호를 낸다
+        int inserted = jdbc.update("insert into audit_log (event_id, event_type, actor_id, project_id, target_key, summary, occurred_at) "
+                        + "values (?, 'ISSUES_IMPORTED', ?, ?, ?, ?, ?) on conflict (event_id) do nothing",
+                eventId, actorId, projectId, project.getKey(),
+                "외부 이관: 이슈 " + request.issues() + " · 댓글 " + request.comments() + " · 첨부 " + request.attachments()
+                        + " · 실패 " + request.failed(), ImportSupport.timestamp(ImportSupport.now()));
+        if (inserted == 0) return;
         RealtimeSignal signal = new RealtimeSignal(null, "issue", "imported", projectId, null, null, null, null, null,
                 actorId, ImportSupport.now());
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

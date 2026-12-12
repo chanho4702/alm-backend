@@ -66,8 +66,10 @@ public class ImportedItemWriter {
                 results.add(new ItemResult(key, Outcome.CREATED, saved.getId()));
                 continue;
             }
+            ImportSupport.requireSameIssue(origin, issueId);
             Outcome outcome = Outcome.UNCHANGED;
-            IssueComment comment = comments.findById(origin.getTargetId()).orElse(null);
+            // 화면의 댓글 수정은 이슈를 잠그지 않는다 — 댓글 행을 잠그고 읽어야 그 사이 저장된 글을 덮지 않는다
+            IssueComment comment = comments.findByIdForUpdate(origin.getTargetId()).orElse(null);
             if (comment == null) {
                 outcome = Outcome.DELETED;
             } else if (!digest.equals(origin.getLastValues())
@@ -100,16 +102,18 @@ public class ImportedItemWriter {
                 results.add(new ItemResult(key, Outcome.CREATED, saved.getId()));
                 continue;
             }
+            ImportSupport.requireSameIssue(origin, issueId);
             Outcome outcome = Outcome.UNCHANGED;
             Worklog current = worklogs.findById(origin.getTargetId()).orElse(null);
             if (current == null) {
                 outcome = Outcome.DELETED;
             } else if (!value.equals(origin.getLastValues())
                     && describe(current.getHours(), current.getWorkedOn(), current.getComment()).equals(origin.getLastValues())) {
-                jdbc.update("update worklog set hours = ?, comment = ?, worked_on = ? where id = ?",
+                // 작업 기록은 화면에서 고칠 수 없고 지울 수만 있다 — 읽은 뒤 지워졌으면 0행이다
+                int updated = jdbc.update("update worklog set hours = ?, comment = ?, worked_on = ? where id = ?",
                         hours, comment, item.workedOn(), origin.getTargetId());
-                origin.remember(value, ImportSupport.now());
-                outcome = Outcome.UPDATED;
+                if (updated == 1) origin.remember(value, ImportSupport.now());
+                outcome = updated == 1 ? Outcome.UPDATED : Outcome.DELETED;
             }
             results.add(new ItemResult(key, outcome, origin.getTargetId()));
         }
@@ -139,7 +143,7 @@ public class ImportedItemWriter {
 
     /** 이슈 행을 잠근다 — 같은 이슈의 묶음이 겹쳐 와도 원본 키 확인과 저장이 한 줄로 선다 */
     private Issue lock(long projectId, long issueId) {
-        support.requireWritable(projectId);
+        support.shareWritable(projectId);
         Issue issue = locks.lockIssue(issueId);
         if (issue.getProjectId() != projectId) throw new NotFoundException("이슈를 찾을 수 없습니다: " + issueId);
         return issue;

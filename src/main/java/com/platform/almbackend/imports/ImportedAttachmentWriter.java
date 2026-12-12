@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * 가져온 첨부 한 개를 흘려 저장한다 — 바이트를 메모리에 모으지 않는다. 저장소에 쓰는 동안 DB 트랜잭션을 열어 두지 않고
@@ -98,7 +99,7 @@ public class ImportedAttachmentWriter {
             support.requireWritable(projectId);
             requireIssue(projectId, issueId);
             return origins.findByProjectIdAndKindAndImportKey(projectId, ImportOrigin.Kind.ATTACHMENT, upload.importKey())
-                    .map(this::existing);
+                    .map(origin -> existing(origin, issueId));
         });
         if (known != null && known.isPresent()) {
             // 다 읽어 준다 — 안 읽고 끊으면 보내던 쪽은 성공 응답 대신 연결 오류를 본다
@@ -109,13 +110,12 @@ public class ImportedAttachmentWriter {
         byte[] head = body.readNBytes(16);
         String contentType = AttachmentMediaTypes.detect(new ByteArrayInputStream(head));
         MessageDigest digest = sha256();
-        AttachmentStorage.StoredObject stored;
+        // 키를 먼저 정한다 — 저장이 중간에 끊기면 돌려받은 키가 없어 반쪽 오브젝트를 지울 수 없다
+        String objectKey = UUID.randomUUID().toString();
+        boolean kept = false;
         try (DigestInputStream input = new DigestInputStream(
                 new SequenceInputStream(new ByteArrayInputStream(head), body), digest)) {
-            stored = storage.store(input, upload.size(), contentType);
-        }
-        boolean kept = false;
-        try {
+            AttachmentStorage.StoredObject stored = storage.store(input, upload.size(), contentType, objectKey);
             String actual = HexFormat.of().formatHex(digest.digest());
             if (!actual.equalsIgnoreCase(upload.sha256())) {
                 throw new ImportRejectedException(HttpStatus.UNPROCESSABLE_CONTENT, "첨부 내용이 보낸 값과 다릅니다 — 다시 보내 주세요");
@@ -124,19 +124,22 @@ public class ImportedAttachmentWriter {
             kept = result != null && result.outcome() == Outcome.CREATED;
             return result;
         } finally {
-            if (!kept && !storage.delete(stored.bucket(), stored.key())) {
-                log.warn("가져오기 첨부 오브젝트 정리 실패 bucket={} key={}", stored.bucket(), stored.key());
+            if (!kept && !storage.delete(storage.defaultBucket(), objectKey)) {
+                log.warn("가져오기 첨부 오브젝트를 정리하지 못했거나 저장되지 않았습니다 key={}", objectKey);
             }
         }
     }
 
     private AttachmentResult register(long projectId, long issueId, Upload upload, String contentType,
                                       AttachmentStorage.StoredObject stored, String sha256) {
+        // 큰 파일을 받는 동안 프로젝트가 보관·휴지통으로 갔을 수 있다 — 쓰기 직전에 잠근 채로 다시 본다
+        support.shareWritable(projectId);
         Issue issue = locks.lockIssue(issueId);
+        if (issue.getProjectId() != projectId) throw new NotFoundException("이슈를 찾을 수 없습니다: " + issueId);
         // 같은 첨부가 나란히 왔으면 먼저 커밋한 쪽이 이긴다 — 이 요청의 오브젝트는 호출자가 지운다
         Optional<ImportOrigin> raced =
                 origins.findByProjectIdAndKindAndImportKey(projectId, ImportOrigin.Kind.ATTACHMENT, upload.importKey());
-        if (raced.isPresent()) return existing(raced.get());
+        if (raced.isPresent()) return existing(raced.get(), issueId);
         IssueAttachment saved = attachments.saveAndFlush(IssueAttachment.of(issue, safeName(upload.filename()), contentType,
                         upload.size(), stored.bucket(), stored.key(), sha256, upload.uploaderId())
                 .withImportedUploader(ImportSupport.authorName(upload.uploaderId(), upload.uploaderName())));
@@ -145,6 +148,11 @@ public class ImportedAttachmentWriter {
         origins.saveAndFlush(ImportOrigin.of(projectId, upload.source(), ImportOrigin.Kind.ATTACHMENT, upload.importKey(),
                 saved.getId(), issueId, "{}", ImportSupport.now()));
         return result(Outcome.CREATED, saved);
+    }
+
+    private AttachmentResult existing(ImportOrigin origin, long issueId) {
+        ImportSupport.requireSameIssue(origin, issueId);
+        return existing(origin);
     }
 
     private AttachmentResult existing(ImportOrigin origin) {

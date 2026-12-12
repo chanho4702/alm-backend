@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.platform.almbackend.TestConfig;
+import com.platform.almbackend.permission.AlmAction;
 import com.platform.almbackend.realtime.RealtimeBus;
+import com.platform.common.error.ConflictException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,12 +20,17 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -32,6 +39,7 @@ import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.TreeSet;
@@ -43,6 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.platform.almbackend.TestAuth.asUser;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -80,6 +89,8 @@ class ImportApiTest {
     @Autowired TestConfig.FakeMemberDirectory directory;
     @Autowired TestConfig.RecordingEventPublisher events;
     @Autowired RealtimeBus realtime;
+    @Autowired ImportedAttachmentWriter attachmentWriter;
+    @Autowired PlatformTransactionManager transactions;
     MockMvc mvc;
     String key;
     long project;
@@ -476,7 +487,241 @@ class ImportApiTest {
         assertThat(description(issueId)).isEqualTo("<p>가</p>나<img src=\"/api/alm/attachments/5/inline\" alt=\"다\">");
     }
 
+    // ── 경쟁·경계 ──
+
+    @Test
+    void 링크는_한쪽이_이_프로젝트여야_하고_다른_프로젝트는_실행한_사람이_볼_수_있어야_한다() throws Exception {
+        long here = project;
+        read(upsert(ISSUE_1, issue(12)));
+        long second = newProject();
+        project = second;
+        long other = read(upsert(ISSUE_2, issue(13))).get("issueId").asLong();
+        long third = newProject();
+
+        // 셋째 프로젝트로 보낸 요청이 남의 두 프로젝트 이슈를 잇지 못한다
+        project = third;
+        assertThat(linkOutcome(ISSUE_1, ISSUE_2, "l1")).isEqualTo("MISSING");
+        assertThat(count("issue_link", "source_id = " + other + " or target_id = " + other)).isZero();
+
+        project = here;
+        permissions.deny(9, second);
+        assertThat(linkOutcome(ISSUE_1, ISSUE_2, "l1")).isEqualTo("MISSING");
+        permissions.reset();
+        // 화면과 같다 — 링크의 출발 쪽이 다른 프로젝트면 편집 권한까지 본다
+        permissions.denyAction(9, second, AlmAction.EDIT);
+        assertThat(linkOutcome(ISSUE_2, ISSUE_1, "l2")).isEqualTo("MISSING");
+        assertThat(linkOutcome(ISSUE_1, ISSUE_2, "l1")).isEqualTo("CREATED");
+        permissions.reset();
+        assertThat(linkOutcome(ISSUE_2, ISSUE_1, "l2")).isEqualTo("CREATED");
+    }
+
+    @Test
+    void 기다리는_사이_보관된_프로젝트에는_쓰지_않는다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        long archived = project;
+        for (Callable<MockHttpServletResponse> write : List.<Callable<MockHttpServletResponse>>of(
+                () -> upsert(ISSUE_2, issue(13)),
+                () -> call(json(put(path("/issues/" + issueId + "/comments")), fixture("comments-request.json"))),
+                () -> call(json(put(path("/relations")), fixture("relations-request.json"))))) {
+            MockHttpServletResponse response = whileHolding(
+                    () -> jdbc.update("update project set archived_at = now() where id = ?", archived), write, () -> { });
+            assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(409);
+            jdbc.update("update project set archived_at = null where id = ?", archived);
+        }
+        assertThat(count("issue", "project_id = " + archived)).isEqualTo(1);
+        assertThat(count("issue_comment", "issue_id = " + issueId)).isZero();
+    }
+
+    @Test
+    void 첨부를_받는_사이_보관되면_메타도_파일도_남지_않는다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        long before = storedFiles();
+        long archived = project;
+        InputStream archiving = new SequenceInputStream(new ByteArrayInputStream(png()), new InputStream() {
+            @Override
+            public int read() {
+                jdbc.update("update project set archived_at = now() where id = ?", archived);
+                return -1;
+            }
+        });
+        assertThatThrownBy(() -> attachmentWriter.store(project, issueId, uploadOf("jira:test.example:attachment:arch"), archiving))
+                .isInstanceOf(ConflictException.class);
+        assertThat(count("issue_attachment", "issue_id = " + issueId)).isZero();
+        assertThat(storedFiles()).isEqualTo(before);
+    }
+
+    @Test
+    void 받다가_끊긴_첨부는_반쪽_파일을_남기지_않는다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        long before = storedFiles();
+        InputStream broken = new SequenceInputStream(new ByteArrayInputStream(png()), new InputStream() {
+            @Override
+            public int read() throws IOException { throw new IOException("끊김"); }
+        });
+        assertThatThrownBy(() -> attachmentWriter.store(project, issueId, uploadOf("jira:test.example:attachment:cut"), broken))
+                .isInstanceOf(Exception.class);
+        assertThat(storedFiles()).isEqualTo(before);
+    }
+
+    @Test
+    void 사람이_댓글을_고치는_중이면_기다렸다가_그_글을_남긴다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        ObjectNode request = (ObjectNode) fixture("comments-request.json").deepCopy();
+        long commentId = ok(json(put(path("/issues/" + issueId + "/comments")), request)).get("items").get(0).get("targetId").asLong();
+        ((ObjectNode) request.get("items").get(0)).put("body", "<p>새 원본</p>");
+
+        MockHttpServletResponse response = whileHolding(
+                () -> jdbc.update("update issue_comment set body = '<p>사람</p>' where id = ?", commentId),
+                () -> call(json(put(path("/issues/" + issueId + "/comments")), request)), () -> { });
+        assertThat(read(response).get("items").get(0).get("outcome").asText()).isEqualTo("UNCHANGED");
+        assertThat(jdbc.queryForObject("select body from issue_comment where id = ?", String.class, commentId)).isEqualTo("<p>사람</p>");
+
+        MockHttpServletResponse gone = whileHolding(() -> jdbc.update("delete from issue_comment where id = ?", commentId),
+                () -> call(json(put(path("/issues/" + issueId + "/comments")), request)), () -> { });
+        assertThat(read(gone).get("items").get(0).get("outcome").asText()).isEqualTo("DELETED");
+    }
+
+    @Test
+    void 사람이_이슈를_고치는_중이면_기다렸다가_그_값을_남긴다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        MockHttpServletResponse response = whileHolding(
+                () -> jdbc.update("update issue set title = '사람', version = version + 1 where id = ?", issueId),
+                () -> upsert(ISSUE_1, issue(12).put("title", "새 원본")), () -> { });
+        assertThat(read(response).get("keptFields")).extracting(JsonNode::asText).containsExactly("title");
+        assertThat(jdbc.queryForObject("select title from issue where id = ?", String.class, issueId)).isEqualTo("사람");
+    }
+
+    @Test
+    void 프로젝트_다음_이슈_순서로_잠가_화면의_정렬과_서로_물리지_않는다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        // 화면 경로(IssueRankService 등)는 프로젝트를 잠근 뒤 이슈를 잠근다
+        MockHttpServletResponse response = whileHolding(
+                () -> jdbc.queryForObject("select id from project where id = ? for update", Long.class, project),
+                () -> call(json(put(path("/issues/" + issueId + "/comments")), fixture("comments-request.json"))),
+                () -> jdbc.queryForObject("select id from issue where id = ? for update", Long.class, issueId));
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(200);
+    }
+
+    @Test
+    void 다른_이슈로_가져온_항목의_키는_409다() throws Exception {
+        long first = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        long second = read(upsert(ISSUE_2, issue(13))).get("issueId").asLong();
+        ok(json(put(path("/issues/" + first + "/comments")), fixture("comments-request.json")));
+        ok(json(put(path("/issues/" + first + "/worklogs")), fixture("worklogs-request.json")));
+        attach(first, "jira:test.example:attachment:1", png(), "a.png");
+
+        assertThat(call(json(put(path("/issues/" + second + "/comments")), fixture("comments-request.json"))).getStatus()).isEqualTo(409);
+        assertThat(call(json(put(path("/issues/" + second + "/worklogs")), fixture("worklogs-request.json"))).getStatus()).isEqualTo(409);
+        assertThat(attach(second, "jira:test.example:attachment:1", png(), "a.png").getStatus()).isEqualTo(409);
+    }
+
+    @Test
+    void 우선순위는_대소문자가_달라도_같은_값으로_저장하고_견준다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12).put("priority", "HIGH"))).get("issueId").asLong();
+        assertThat(jdbc.queryForObject("select priority from issue where id = ?", String.class, issueId)).isEqualTo("high");
+        assertThat(read(upsert(ISSUE_1, issue(12).put("priority", "high"))).get("outcome").asText()).isEqualTo("UNCHANGED");
+        assertThat(read(upsert(ISSUE_1, issue(12).put("priority", "Low"))).get("outcome").asText()).isEqualTo("UPDATED");
+        assertThat(jdbc.queryForObject("select priority from issue where id = ?", String.class, issueId)).isEqualTo("low");
+    }
+
+    @Test
+    void 지우거나_보관한_이슈는_만들_때의_키를_돌려준다() throws Exception {
+        long first = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        long second = read(upsert(ISSUE_2, issue(13))).get("issueId").asLong();
+        jdbc.update("update issue set archived_at = now() where id = ?", first);
+        jdbc.update("delete from issue where id = ?", second);
+        // 원본에서 번호가 바뀌어 왔다(다른 프로젝트로 옮긴 이슈)
+        JsonNode archived = read(upsert(ISSUE_1, issue(112)));
+        JsonNode deleted = read(upsert(ISSUE_2, issue(113)));
+        assertThat(archived.get("outcome").asText()).isEqualTo("ARCHIVED");
+        assertThat(archived.get("key").asText()).isEqualTo(key + "-12");
+        assertThat(deleted.get("outcome").asText()).isEqualTo("DELETED");
+        assertThat(deleted.get("key").asText()).isEqualTo(key + "-13");
+    }
+
+    @Test
+    void 마감이_나란히_와도_감사_한_줄과_신호_한_번이다() throws Exception {
+        List<String> signals = Collections.synchronizedList(new ArrayList<>());
+        realtime.onReceive(signal -> { if (signal.projectId() == project) signals.add(signal.kind()); });
+        ObjectNode done = ((ObjectNode) fixture("complete-request.json")).put("runId", "twice-" + project);
+        List<Integer> statuses = together(6, () -> call(json(post(path("/complete")), done)).getStatus());
+        assertThat(statuses).containsOnly(204);
+        assertThat(signals).containsExactly("imported");
+        assertThat(count("audit_log", "event_type = 'ISSUES_IMPORTED' and project_id = " + project)).isEqualTo(1);
+    }
+
+    @Test
+    void 감시자_집계는_지금_감시하는_사람만_센다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        ok(json(put(path("/issues/" + issueId + "/watchers")).header("X-Import-Key", ISSUE_1),
+                JSON.createObjectNode().set("userIds", JSON.createArrayNode().add(1).add(2))));
+        assertThat(ok(get(path("/stats")).param("source", SOURCE)).get("watchers").asLong()).isEqualTo(2);
+        jdbc.update("delete from issue_watcher where issue_id = ? and user_id = 2", issueId);
+        assertThat(ok(get(path("/stats")).param("source", SOURCE)).get("watchers").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void 묶음에_빈_원소가_있으면_400이다() throws Exception {
+        long issueId = read(upsert(ISSUE_1, issue(12))).get("issueId").asLong();
+        JsonNode items = JSON.readTree("{\"items\":[null]}");
+        assertThat(call(json(put(path("/issues/" + issueId + "/comments")), items)).getStatus()).isEqualTo(400);
+        assertThat(call(json(put(path("/issues/" + issueId + "/worklogs")), items)).getStatus()).isEqualTo(400);
+        for (String body : List.of("{\"parents\":[null],\"links\":[]}", "{\"parents\":[],\"links\":[null]}")) {
+            assertThat(call(json(put(path("/relations")), JSON.readTree(body))).getStatus()).isEqualTo(400);
+        }
+        for (String body : List.of("{\"numbers\":[null],\"importKeys\":[]}", "{\"numbers\":[],\"importKeys\":[null]}")) {
+            assertThat(call(json(post(path("/issue-keys")), JSON.readTree(body))).getStatus()).isEqualTo(400);
+        }
+        assertThat(call(json(post(path("/attachments/lookup")), JSON.readTree("{\"importKeys\":[null]}"))).getStatus()).isEqualTo(400);
+    }
+
     // ── 도우미 ──
+
+    private long newProject() throws Exception {
+        String name = "IM" + SEQ.incrementAndGet();
+        return read(mvc.perform(post("/api/alm/projects").with(asUser(1, "Alice")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"key\":\"" + name + "\",\"name\":\"" + name + "\",\"description\":\"\"}")).andReturn().getResponse())
+                .get("id").asLong();
+    }
+
+    private String linkOutcome(String from, String to, String linkKey) throws Exception {
+        ObjectNode request = JSON.createObjectNode();
+        request.putArray("parents");
+        request.putArray("links").addObject().put("importKey", "jira:test.example:link:" + linkKey).put("sourceKey", from)
+                .put("targetKey", to).put("type", fixture("relations-request.json").get("links").get(0).get("type").asText());
+        return ok(json(put(path("/relations")), request)).get("links").get(0).get("outcome").asText();
+    }
+
+    private static ImportedAttachmentWriter.Upload uploadOf(String importKey) throws Exception {
+        return new ImportedAttachmentWriter.Upload(SOURCE, importKey, "a.png", png().length,
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(png())), 0, "박 민", Instant.now());
+    }
+
+    private static <T> List<T> together(int times, Callable<T> work) throws Exception {
+        try (ExecutorService pool = Executors.newFixedThreadPool(times)) {
+            List<T> results = new ArrayList<>();
+            for (Future<T> future : pool.invokeAll(Collections.nCopies(times, work))) results.add(future.get());
+            return results;
+        }
+    }
+
+    /** 다른 트랜잭션이 {@code hold}를 쥐고 있는 동안 {@code request}를 보낸다 — 요청이 잠금에 걸린 것을 보고 나서 이어 간다 */
+    private MockHttpServletResponse whileHolding(Runnable hold, Callable<MockHttpServletResponse> request, Runnable then) throws Exception {
+        try (ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            Future<MockHttpServletResponse> sent = new TransactionTemplate(transactions).execute(status -> {
+                hold.run();
+                Future<MockHttpServletResponse> future = pool.submit(request);
+                for (int i = 0; i < 100 && !future.isDone(); i++) {
+                    Long waiting = jdbc.queryForObject("select count(*) from pg_locks where not granted", Long.class);
+                    if (waiting != null && waiting > 0) break;
+                    try { Thread.sleep(50); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                }
+                then.run();
+                return future;
+            });
+            return sent.get();
+        }
+    }
 
     private String path(String rest) { return "/internal/alm/import/projects/" + project + rest; }
 
