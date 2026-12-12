@@ -353,7 +353,8 @@ WHERE i.resolution IS NULL
   "conditions":    [{ "type": "assignee" }, { "type": "role", "role": "ADMIN" }, { "type": "subtasksDone" }],
   "validators":    ["dueDate", "fixVersion"],
   "screenFields":  ["resolution", "comment", "assignee", "fixVersion", "dueDate"],
-  "postFunctions": [{ "type": "assignToActor" }, { "type": "setResolution", "value": "WONT_DO" }] }
+  "postFunctions": [{ "type": "assignToActor" }, { "type": "setResolution", "value": "WONT_DO" }],
+  "appearance":    { "type": "complete", "color": "success", "line": "solid", "tags": ["승인"] } }
 ```
 
 | 항목 | 값 | 미충족·거부 문구(400) |
@@ -365,6 +366,10 @@ WHERE i.resolution IS NULL
 | 화면 칸 | `resolution`(완료로 가는 전환만)·`comment`·`assignee`·`fixVersion`·`dueDate` | — |
 | 후처리 | `assignToActor`(담당자 = 실행자)·`clearAssignee`·`setResolution`(완료로 가는 전환만, 기본 해결 값) | — |
 
+- **선 표시 `appearance`(2026-12-12, 전부 선택)**: 워크플로 그림에서 이 전환의 선을 어떻게 보일지다. 전환 가능 여부·해결 처리에는
+  쓰지 않는다. `type` = `forward`·`complete`·`back`·`reopen`·`hold`·`cancel`, `color` = `neutral`·`info`·`success`·`warning`·`danger`,
+  `line` = `solid`·`dashed`·`dotted`, `tags` = 3개까지·각 20자(앞뒤 공백은 떼고, 빈 값·중복은 400). 비운 값은 `null`로 돌아오고
+  화면이 출발·도착 상태의 의미로 정한다(자동). 전부 비면 `appearance` 자체가 `null`이다.
 - 조건·검증 거부는 **400**이다(403은 권한 없음에만 — 2026-10-24 사용자 결정, 기획 §7-9).
 - 전환 id 없이 상태만 오는 경로(PUT·move·bulk)는 같은 대상으로 가는 전환 중 **조건을 충족하는 첫 번째**를 쓰고,
   하나도 못 하면 첫 후보의 이유로 거부한다. 정의되지 않은 이동은 예전 문구 `할 일에서 완료로 옮길 수 없습니다`.

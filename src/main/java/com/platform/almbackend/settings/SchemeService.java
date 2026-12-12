@@ -426,6 +426,31 @@ public class SchemeService {
             boolean assigns = t.postFunctions().stream().anyMatch(f -> "assignToActor".equals(f.type()));
             boolean clears = t.postFunctions().stream().anyMatch(f -> "clearAssignee".equals(f.type()));
             if (assigns && clears) throw new IllegalArgumentException("담당자를 나로 지정하면서 비울 수는 없습니다");
+            if (t.appearance() != null) validateAppearance(t.appearance());
+        }
+    }
+
+    /** 전환 선의 표시 — 어휘와 태그 한도만 본다(전환 판정에는 쓰지 않는 값) */
+    private static void validateAppearance(SettingsBody.Appearance a) {
+        if (a.type() != null && !SettingsBody.TRANSITION_TYPES.contains(a.type())) {
+            throw new IllegalArgumentException("없는 전환 종류입니다: " + a.type());
+        }
+        if (a.color() != null && !RegistryService.COLORS.contains(a.color())) {
+            throw new IllegalArgumentException("전환 색은 neutral/info/success/warning/danger 중 하나입니다");
+        }
+        if (a.line() != null && !SettingsBody.TRANSITION_LINES.contains(a.line())) {
+            throw new IllegalArgumentException("전환 선 모양은 solid/dashed/dotted 중 하나입니다");
+        }
+        if (a.tags().size() > SettingsBody.MAX_TRANSITION_TAGS) {
+            throw new IllegalArgumentException("전환 태그는 " + SettingsBody.MAX_TRANSITION_TAGS + "개까지 붙일 수 있습니다");
+        }
+        Set<String> seen = new HashSet<>();
+        for (String tag : a.tags()) {
+            if (tag.isEmpty()) throw new IllegalArgumentException("빈 전환 태그는 붙일 수 없습니다");
+            if (tag.codePointCount(0, tag.length()) > SettingsBody.MAX_TRANSITION_TAG_LENGTH) {
+                throw new IllegalArgumentException("전환 태그는 " + SettingsBody.MAX_TRANSITION_TAG_LENGTH + "자 이하여야 합니다");
+            }
+            if (!seen.add(tag)) throw new IllegalArgumentException("같은 전환 태그를 두 번 붙일 수 없습니다: " + tag);
         }
     }
 
@@ -551,7 +576,7 @@ public class SchemeService {
                 body.enabledPriorities(), body.defaultPriority(), body.fields(), body.fieldsByType(), workflows);
     }
 
-    /** 원래 전역 전환(from 비었음)은 그대로 두고, from을 전부 잃은 전환만 버린다 — 규칙(조건·검증·화면·후처리)은 보존 */
+    /** 원래 전역 전환(from 비었음)은 그대로 두고, from을 전부 잃은 전환만 버린다 — 규칙(조건·검증·화면·후처리)과 선 표시는 보존 */
     private static List<SettingsBody.Transition> pruneTransitions(List<SettingsBody.Transition> source,
                                                                   java.util.function.Predicate<String> valid) {
         List<SettingsBody.Transition> transitions = new ArrayList<>();

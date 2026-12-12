@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.util.List;
+import java.util.Map;
 
 import static com.platform.almbackend.TestAuth.asUser;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -444,6 +445,65 @@ class WorkflowEngineTest {
                 .andExpect(jsonPath("$.body.transitions[1].validators[0]").value("dueDate"))
                 .andExpect(jsonPath("$.body.transitions[1].screenFields.length()").value(3))
                 .andExpect(jsonPath("$.body.transitions[0].postFunctions[0].type").value("assignToActor"));
+    }
+
+    // ── 전환 선의 표시(2026-12-12) — 종류·색·선 모양·태그. 전환 판정에는 쓰지 않는다 ──
+
+    private static String withAppearance(String appearance) {
+        return body(BASE_STATUSES, "[{\"id\":\"x\",\"name\":\"반려\",\"from\":[\"inprogress\"],\"to\":\"todo\","
+                + "\"appearance\":" + appearance + "}]", "");
+    }
+
+    @Test
+    void 전환_선의_종류_색_모양_태그는_저장한_그대로_돌아오고_없으면_비어_있다() throws Exception {
+        customize();
+        putBody(withAppearance("{\"type\":\"back\",\"color\":\"danger\",\"line\":\"dashed\",\"tags\":[\" 검토 \",\"품질\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.body.transitions[0].appearance.type").value("back"))
+                .andExpect(jsonPath("$.body.transitions[0].appearance.color").value("danger"))
+                .andExpect(jsonPath("$.body.transitions[0].appearance.line").value("dashed"))
+                .andExpect(jsonPath("$.body.transitions[0].appearance.tags[0]").value("검토"))
+                .andExpect(jsonPath("$.body.transitions[0].appearance.tags[1]").value("품질"));
+        // 일부만 정하면 나머지는 자동(null)이다
+        putBody(withAppearance("{\"line\":\"dotted\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.body.transitions[0].appearance.line").value("dotted"))
+                .andExpect(jsonPath("$.body.transitions[0].appearance.type").isEmpty())
+                .andExpect(jsonPath("$.body.transitions[0].appearance.tags.length()").value(0));
+        putBody(withAppearance("null"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.body.transitions[0].appearance").isEmpty());
+    }
+
+    @Test
+    void 전환_선_표시의_어휘와_태그_한도를_벗어나면_저장_거부() throws Exception {
+        customize();
+        Map<String, String> cases = new java.util.LinkedHashMap<>();
+        cases.put("{\"type\":\"moon\"}", "없는 전환 종류입니다: moon");
+        cases.put("{\"color\":\"#ff0000\"}", "전환 색은 neutral/info/success/warning/danger 중 하나입니다");
+        cases.put("{\"line\":\"wavy\"}", "전환 선 모양은 solid/dashed/dotted 중 하나입니다");
+        cases.put("{\"tags\":[\"a\",\"b\",\"c\",\"d\"]}", "전환 태그는 3개까지 붙일 수 있습니다");
+        cases.put("{\"tags\":[\"  \"]}", "빈 전환 태그는 붙일 수 없습니다");
+        cases.put("{\"tags\":[\"" + "가".repeat(21) + "\"]}", "전환 태그는 20자 이하여야 합니다");
+        cases.put("{\"tags\":[\"검토\",\" 검토\"]}", "같은 전환 태그를 두 번 붙일 수 없습니다: 검토");
+        for (Map.Entry<String, String> c : cases.entrySet()) {
+            putBody(withAppearance(c.getKey()))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value(c.getValue()));
+        }
+    }
+
+    @Test
+    void 상태를_지워_출발_목록이_줄어도_선_표시는_남는다() throws Exception {
+        String withReview = BASE_STATUSES + ",{\"id\":\"review\",\"name\":\"검토\",\"category\":\"inprogress\",\"order\":4}";
+        String transitions = "[{\"id\":\"t-done\",\"from\":[\"inprogress\",\"review\"],\"to\":\"done\","
+                + "\"appearance\":{\"color\":\"success\",\"tags\":[\"승인\"]}}]";
+        useCustomBody(body(withReview, transitions, ""));
+        putBody(body(BASE_STATUSES, transitions, ""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.body.transitions[0].from.length()").value(1))
+                .andExpect(jsonPath("$.body.transitions[0].appearance.color").value("success"))
+                .andExpect(jsonPath("$.body.transitions[0].appearance.tags[0]").value("승인"));
     }
 
     // ── 상태 삭제 저장 — 서버도 지운 상태의 잔여 참조를 정리한다(2026-10-24, 프론트 pruneWorkflowRefs와 같은 규칙) ──

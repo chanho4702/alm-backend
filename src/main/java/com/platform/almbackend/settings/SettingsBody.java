@@ -40,13 +40,17 @@ public record SettingsBody(
      * @param validators    전환 직후 값이 있어야 하는 필드 id({@link #VALIDATOR_FIELDS})
      * @param screenFields  전환 화면에서 묻는 칸({@link #SCREEN_FIELDS}). 비면 화면 없이 바로 전환
      * @param postFunctions 전환 뒤 고정 후처리({@link PostFunction}). 해결 설정·해제는 내장이라 항상 돈다
+     * @param appearance    워크플로 그림에서 이 전환의 선을 어떻게 보일지({@link Appearance}). 전환 판정과 무관하다
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Transition(String id, String name, List<String> from, String to,
                              List<Condition> conditions, List<String> validators, List<String> screenFields,
-                             List<PostFunction> postFunctions) {
+                             List<PostFunction> postFunctions, Appearance appearance) {
         public Transition(String id, String name, List<String> from, String to) {
-            this(id, name, from, to, null, null, null, null);
+            this(id, name, from, to, null, null, null, null, null);
+        }
+        public Transition {
+            if (appearance != null && appearance.isEmpty()) appearance = null;
         }
         public List<String> from() { return from == null ? List.of() : from; }
         public List<Condition> conditions() { return conditions == null ? List.of() : conditions; }
@@ -58,7 +62,8 @@ public record SettingsBody(
         public boolean isGlobal() { return from == null || from.isEmpty(); }
         public boolean appliesFrom(String status) { return isGlobal() || from.contains(status); }
         public Transition withFrom(List<String> nextFrom) {
-            return new Transition(id, name, nextFrom, to, conditions, validators, screenFields, postFunctions);
+            return new Transition(id, name, nextFrom, to, conditions, validators, screenFields, postFunctions,
+                    appearance);
         }
     }
 
@@ -75,6 +80,24 @@ public record SettingsBody(
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PostFunction(String type, String value) {}
+
+    /**
+     * 전환 선의 표시(2026-12-12) — 전부 선택이고, 비운 값은 화면이 출발·도착 상태의 의미로 정한다(자동).
+     * 보여 주는 값일 뿐이라 전환 가능 여부·해결 처리에는 쓰지 않는다.
+     *
+     * @param type  선의 종류({@link #TRANSITION_TYPES})
+     * @param color 선 색 — 상태 색과 같은 어휘({@link RegistryService#COLORS})
+     * @param line  선 모양({@link #TRANSITION_LINES})
+     * @param tags  선에 붙는 짧은 태그({@link #MAX_TRANSITION_TAGS}개까지). 앞뒤 공백은 뗀다
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Appearance(String type, String color, String line, List<String> tags) {
+        public Appearance {
+            tags = tags == null ? List.of() : tags.stream().map(tag -> tag == null ? "" : tag.strip()).toList();
+        }
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public boolean isEmpty() { return type == null && color == null && line == null && tags.isEmpty(); }
+    }
 
     /**
      * 이슈 타입별 워크플로(2026-10-24 C5) — 프로젝트 상태 목록의 <b>부분집합</b>과 그 위의 전환이다. 상태 자체는
@@ -101,6 +124,13 @@ public record SettingsBody(
     public static final List<String> VALIDATOR_FIELDS = List.of(
             "description", "assignee", "labels", "components", "parent", "sprint", "dueDate", "fixVersion", "estimate",
             "startDate", "storyPoints");
+
+    /** 전환 선의 종류 — 진행·완료·되돌리기·다시 열기·보류·취소 */
+    public static final List<String> TRANSITION_TYPES =
+            List.of("forward", "complete", "back", "reopen", "hold", "cancel");
+    public static final List<String> TRANSITION_LINES = List.of("solid", "dashed", "dotted");
+    public static final int MAX_TRANSITION_TAGS = 3;
+    public static final int MAX_TRANSITION_TAG_LENGTH = 20;
 
     public static final Set<String> CONDITION_TYPES = Set.of("assignee", "role", "subtasksDone");
     public static final Set<String> POST_FUNCTION_TYPES = Set.of("assignToActor", "clearAssignee", "setResolution");
