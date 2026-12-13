@@ -39,7 +39,9 @@ public class IssueController {
     private final IssueTransitionService transitions;
     private final IssueCreateIdempotency idempotency;
 
-    @Operation(summary = "프로젝트의 이슈 목록을 조회한다")
+    @Operation(summary = "프로젝트의 이슈 목록을 조회한다",
+            description = "보드 순서로 전부 준다(트리아지 대기열 제외). 이슈가 5000건을 넘는 프로젝트는 400 — "
+                    + "`GET /api/alm/issues/search?projectIds=…&triage=false&sort=rank&dir=asc`로 나눠 읽는다.")
     @GetMapping("/api/alm/projects/{projectId}/issues")
     public List<IssueResponse> list(@Parameter(description = "프로젝트 ID") @PathVariable long projectId, @AuthenticationPrincipal Jwt jwt) {
         return issues.list(userId(jwt), projectId);

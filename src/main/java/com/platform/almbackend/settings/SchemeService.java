@@ -605,9 +605,16 @@ public class SchemeService {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         for (long projectId : projectIds) {
             SettingsBody old = body(projectId);
-            for (Issue issue : issues.findByProjectIdOrderBySortOrderAscKeyAsc(projectId)) {
-                SettingsBody.ResolvedWorkflow workflow = byType.computeIfAbsent(issue.getType(), enrichedNew::workflowFor);
-                if (workflow.has(issue.getStatus())) continue;
+            // 옮길 것이 있는 타입·상태 조합만 읽는다 — 이름만 고친 저장이 공유 프로젝트의 이슈를 전부 올리지 않게(ALM-2)
+            List<Issue> displaced = new ArrayList<>();
+            for (Object[] pair : issues.findTypeStatusPairs(projectId)) {
+                String type = (String) pair[0];
+                String status = (String) pair[1];
+                if (byType.computeIfAbsent(type, enrichedNew::workflowFor).has(status)) continue;
+                displaced.addAll(issues.findByProjectIdAndTypeAndStatusOrderBySortOrderAscKeyAsc(projectId, type, status));
+            }
+            for (Issue issue : displaced) {
+                SettingsBody.ResolvedWorkflow workflow = byType.get(issue.getType());
                 SettingsBody.WorkflowStatus previous = old.statuses().stream()
                         .filter(s -> s.id().equals(issue.getStatus())).findFirst().orElse(null);
                 String target = mappedStatus(previous, issue.getStatus(), workflow.statuses());

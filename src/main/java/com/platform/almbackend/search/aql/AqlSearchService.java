@@ -5,6 +5,7 @@ import com.platform.almbackend.domain.IssueTypeDef;
 import com.platform.almbackend.domain.PriorityDef;
 import com.platform.almbackend.domain.Project;
 import com.platform.almbackend.issue.IssueResponses;
+import com.platform.almbackend.issue.TwoCharSearch;
 import com.platform.almbackend.domain.StatusCategory;
 import com.platform.almbackend.domain.StatusDef;
 import com.platform.almbackend.permission.AccessScope;
@@ -45,6 +46,7 @@ public class AqlSearchService {
     private final PermissionClient permissions;
     private final ProjectRepository projects;
     private final IssueResponses responses;
+    private final TwoCharSearch twoChar;
 
     public QueryResponse query(long userId, String aql, Integer page, Integer size) {
         int safeSize = Math.max(1, Math.min(size == null ? DEFAULT_SIZE : size, MAX_SIZE));
@@ -62,7 +64,7 @@ public class AqlSearchService {
         AqlResolver.Session session = resolver.open(userId, scopeIds);
         // 휴지통 프로젝트는 grant가 남아 있어도 결과에서 뺀다(감사 A-02)
         List<Long> trashed = scopeIds == null ? projects.findTrashedIds() : List.of();
-        Specification<AqlIssueRow> spec = new AqlSpecification(session, scopeIds, trashed).build(parsed);
+        Specification<AqlIssueRow> spec = new AqlSpecification(session, scopeIds, trashed, twoChar).build(parsed);
         Page<AqlIssueRow> result = rows.findAll(spec, PageRequest.of(safePage, safeSize));
         return QueryResponse.of(
                 responses.map(result.getContent(), AqlIssueRow::getId,
@@ -107,7 +109,7 @@ public class AqlSearchService {
         if (projects.findTrashedIds().contains(projectId)) return null;
         List<Long> only = List.of(projectId);
         AqlResolver.Session session = resolver.open(userId, only);
-        return new AqlSpecification(session, only, List.of()).build(parsed);
+        return new AqlSpecification(session, only, List.of(), twoChar).build(parsed);
     }
 
     /** 문법·필드·연산자만 본다 — 값이 실재하는지는 실행할 때 확인한다 */

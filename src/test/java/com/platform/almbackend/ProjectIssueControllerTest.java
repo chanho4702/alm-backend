@@ -14,6 +14,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import static com.platform.almbackend.TestAuth.asUser;
+import static com.platform.almbackend.TestRank.rank;
 import static org.hamcrest.Matchers.endsWith;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -71,7 +72,7 @@ class ProjectIssueControllerTest {
                 .andExpect(jsonPath("$.labels[0]").value("security"))
                 .andExpect(jsonPath("$.labels[1]").value("backend"))
                 .andExpect(jsonPath("$.labels.length()").value(2))
-                .andExpect(jsonPath("$.order").value(1))
+                .andExpect(rank(issues, 1))
                 .andExpect(jsonPath("$.version").value(1));
 
         org.assertj.core.api.Assertions.assertThat(permissions.grantedProjectId()).isEqualTo(projectId);
@@ -126,7 +127,7 @@ class ProjectIssueControllerTest {
                 .andExpect(jsonPath("$.dueDate").value("2026-08-20"))
                 .andExpect(jsonPath("$.estimateHours").value(2.5))
                 .andExpect(jsonPath("$.labels[0]").value("backend"))
-                .andExpect(jsonPath("$.order").value(1))
+                .andExpect(rank(issues, 1))
                 .andExpect(jsonPath("$.version").value(2));
 
         mvc.perform(put("/api/alm/issues/{id}", issueId)
@@ -140,7 +141,7 @@ class ProjectIssueControllerTest {
                 .andExpect(jsonPath("$.dueDate").doesNotExist())
                 .andExpect(jsonPath("$.estimateHours").doesNotExist())
                 .andExpect(jsonPath("$.labels.length()").value(0))
-                .andExpect(jsonPath("$.order").value(1))
+                .andExpect(rank(issues, 1))
                 .andExpect(jsonPath("$.version").value(3));
     }
 
@@ -197,9 +198,9 @@ class ProjectIssueControllerTest {
         mvc.perform(get("/api/alm/projects/{id}/issues", projectId).with(asUser(1, "Alice")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].title").value("첫 번째"))
-                .andExpect(jsonPath("$[0].order").value(1))
+                .andExpect(jsonPath("$[0].order").value(1024))
                 .andExpect(jsonPath("$[1].title").value("두 번째"))
-                .andExpect(jsonPath("$[1].order").value(2));
+                .andExpect(jsonPath("$[1].order").value(2048));
     }
 
     @Test

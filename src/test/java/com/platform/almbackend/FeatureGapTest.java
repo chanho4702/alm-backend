@@ -92,7 +92,7 @@ class FeatureGapTest {
         assertThat(order).containsExactly(a, b, c, backlogOld);
         List<Long> sorts = jdbc.queryForList(
                 "select sort_order from issue where project_id = ? and sprint_id is null order by sort_order", Long.class, projectId);
-        assertThat(sorts).containsExactly(1L, 2L, 3L, 4L);
+        assertThat(sorts).doesNotHaveDuplicates().hasSize(4);
     }
 
     @Test

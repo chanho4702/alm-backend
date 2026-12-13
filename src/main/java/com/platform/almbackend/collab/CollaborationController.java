@@ -115,6 +115,16 @@ public class CollaborationController {
         return linkService.links(userId(jwt), issueId);
     }
 
+    @Tag(name = "Issue Links")
+    @Operation(summary = "프로젝트에 걸린 이슈 연결을 한 번에 조회한다", description = "출발(sourceId)이나 도착(targetId)이 이 프로젝트의 "
+            + "이슈인 연결을 id 순으로 최대 10000건 돌려준다. X-Total-Count 헤더는 자르기 전 건수다. 한쪽이라도 보관된 이슈면 빠진다. "
+            + "다른 프로젝트 이슈와의 연결도 나오지만 이슈 정보는 ID뿐이다. 프로젝트 VIEW 권한이 필요하다.")
+    @GetMapping("/api/alm/projects/{projectId}/links")
+    public ResponseEntity<List<LinkResponse>> projectLinks(@Parameter(description = "프로젝트 ID") @PathVariable long projectId, @AuthenticationPrincipal Jwt jwt) {
+        IssueLinkService.ProjectLinks result = linkService.projectLinks(userId(jwt), projectId);
+        return ResponseEntity.ok().header("X-Total-Count", String.valueOf(result.total())).body(result.items());
+    }
+
     /** 경로의 이슈가 source — blocks면 "이 이슈가 target을 차단" */
     @Tag(name = "Issue Links")
     @Operation(summary = "이슈를 다른 이슈와 연결한다")

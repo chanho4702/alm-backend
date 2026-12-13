@@ -59,6 +59,12 @@ public class IssueLinkService {
      */
     public record LinkView(LinkResponse link, IssueResponse other, String direction, boolean restricted) {}
 
+    /** 프로젝트 링크 묶음의 상한 — 넘는 몫은 전체 건수로만 알린다 */
+    static final int MAX_PROJECT_LINKS = 10_000;
+
+    /** {@code total}은 상한으로 자르기 전 건수 */
+    public record ProjectLinks(List<LinkResponse> items, long total) {}
+
     /** 링크 반대편을 볼 권한이 없을 때 제목 대신 보이는 문구 */
     public static final String RESTRICTED_TITLE = "볼 수 없는 이슈";
 
@@ -91,6 +97,18 @@ public class IssueLinkService {
                     canSee ? IssueResponse.from(other) : restricted(other), direction, !canSee));
         }
         return views;
+    }
+
+    /**
+     * 프로젝트에 걸린 링크 전부 — 타임라인이 이슈마다 조회하지 않게(ALM-2). 이슈별 조회와 같은 규칙이다: 한쪽이라도 보관된
+     * 이슈면 빠지고, 볼 수 없는 프로젝트의 이슈와 이어진 링크도 나온다. 그 이슈의 제목·키는 싣지 않으므로(이슈별 조회도 id는
+     * 준다) 반대편 권한을 따로 묻지 않는다 — 이슈 정보를 이 응답에 더하려면 먼저 반대편 VIEW를 판정해야 한다.
+     */
+    @Transactional(readOnly = true)
+    public ProjectLinks projectLinks(long userId, long projectId) {
+        projectService.require(userId, projectId, AlmAction.VIEW);
+        List<LinkResponse> items = links.findByProject(projectId, MAX_PROJECT_LINKS).stream().map(LinkResponse::from).toList();
+        return new ProjectLinks(items, items.size() < MAX_PROJECT_LINKS ? items.size() : links.countByProject(projectId));
     }
 
     public LinkResponse addLink(long userId, long sourceId, long targetId, String type) {

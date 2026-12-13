@@ -114,12 +114,9 @@ public class IssueTransitionService {
 
         // 상태 + 해결(A1). 상태가 바뀌면 보드 열 맨 뒤로(PUT 수정과 같다)
         String status = used.to();
+        IssueRankGroups.Slot from = IssueRankGroups.Slot.of(issue);
         issue.moveTo(status, issue.getSortOrder());
-        if (!Objects.equals(previousStatus, status)) {
-            List<Issue> group = rankGroups.without(issue, issue.getSprintId());
-            group.add(IssueRankGroups.afterLastOfStatus(group, status), issue);
-            IssueRankGroups.resequence(group);
-        }
+        if (!Objects.equals(previousStatus, status)) rankGroups.placeAtColumnEnd(issue, from, status);
         IssueResolution resolution = ResolutionRule.resolve(
                 SchemeService.isComplete(body, previousStatus), SchemeService.isComplete(body, status),
                 issue.getResolution(), fields.has("resolution"), fields.getResolution(),

@@ -124,15 +124,14 @@ public class CollaborationService {
     @Transactional(readOnly = true)
     public List<ProjectWorklogRow> projectWorklogs(long userId, long projectId, LocalDate since, LocalDate until) {
         projectService.require(userId, projectId, AlmAction.VIEW);
-        List<Issue> projectIssues = issues.findByProjectIdOrderBySortOrderAscKeyAsc(projectId);
-        if (projectIssues.isEmpty()) return List.of();
-        java.util.Map<Long, String> keys = new java.util.HashMap<>();
-        for (Issue issue : projectIssues) keys.put(issue.getId(), issue.getKey());
         LocalDate from = since == null ? LocalDate.of(1970, 1, 1) : since;
         LocalDate to = until == null ? LocalDate.of(9999, 12, 31) : until;
-        return worklogs.findByIssueIdInAndWorkedOnBetweenOrderByWorkedOnAscIdAsc(keys.keySet(), from, to).stream()
-                .map(w -> new ProjectWorklogRow(w.getId(), w.getIssueId(), keys.get(w.getIssueId()), w.getAuthorId(),
-                        w.getHours(), w.getComment(), w.getWorkedOn(), w.getImportedAuthorName()))
+        return worklogs.findProjectRows(projectId, from, to).stream()
+                .map(row -> {
+                    Worklog w = (Worklog) row[0];
+                    return new ProjectWorklogRow(w.getId(), w.getIssueId(), (String) row[1], w.getAuthorId(),
+                            w.getHours(), w.getComment(), w.getWorkedOn(), w.getImportedAuthorName());
+                })
                 .toList();
     }
 

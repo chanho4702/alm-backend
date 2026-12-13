@@ -89,7 +89,8 @@ dev 오프셋 프로필은 `--args='--spring.profiles.active=dev'`를 붙인다.
 | `PUT` | `/api/alm/projects/{projectId}` | ADMIN | 프로젝트 수정 |
 | `DELETE` | `/api/alm/projects/{projectId}` | ADMIN | 휴지통으로 이동 — 그 안의 이슈는 조회·검색·AQL·쓰기 어디서도 닿지 않는다(404/결과 제외) |
 | `GET` | `/api/alm/projects/statuses` | 접근 가능한 프로젝트 | 프로젝트별 해석된 상태 목록을 한 번에(`{ "<projectId>": [status…] }`, order 순) |
-| `GET` | `/api/alm/projects/{projectId}/issues` | VIEW | 이슈 목록 |
+| `GET` | `/api/alm/projects/{projectId}/issues` | VIEW | 이슈 목록(보드 순서, 트리아지 대기열 제외). **5000건을 넘으면 400** — 본문을 만들기 전에 건수로 판단하고 검색 API를 안내한다 |
+| `GET` | `/api/alm/boards/{boardId}/issues` | VIEW | 보드에 보이는 이슈 — 보드 순서로 최대 2000건, `X-Total-Count`=자르기 전 건수. 칸반은 14일 지난 완료를 뺀다. 아래 "보드 이슈의 크기 규칙" 절 |
 | `POST` | `/api/alm/projects/{projectId}/issues` | EDIT | 이슈 생성(201). 선택 헤더 `Idempotency-Key`(1~128자 ASCII) — 같은 사용자·같은 키는 24시간 동안 처음 이슈를 200 + `Idempotency-Replayed: true`로 재응답, 첫 요청 처리 중이면 409 `같은 요청이 처리 중입니다`, Redis 장애 중엔 멱등 없이 생성 |
 | `GET` | `/api/alm/issues/{issueId}` | VIEW | 이슈 조회 |
 | `PUT` | `/api/alm/issues/{issueId}` | EDIT | 이슈 수정 — `details.resolution`(V6), `details.fixVersionId`(같은 프로젝트·보관 아님; V7). **전체 교체**다 — `status`·`sprintId`는 보드 이동·랭크와 version을 공유하지 않으므로 오래된 스냅샷으로 PUT하면 그 사이의 이동을 되돌릴 수 있다 |
@@ -98,7 +99,7 @@ dev 오프셋 프로필은 `--args='--spring.profiles.active=dev'`를 붙인다.
 | `GET` | `/api/alm/filters/shared` | 인증 | 남이 공유한 저장 필터(조직 전체, V28). 결과는 실행하는 사람 권한으로 걸러진다 |
 | `GET` | `/api/alm/filters/{id}` | 인증 | 저장 필터 단건 — 내 것이거나 공유된 것(비공개 남의 것 404). 남의 공유 필터 수정·삭제는 403 |
 | `POST` | `/api/alm/issues/bulk` | 행마다 EDIT | 일괄 편집 — 보낸 필드만, 행별 트랜잭션·행별 결과(`CONFLICT`면 `currentVersion`). 최대 200건. 아래 "일괄 편집" 절 |
-| `GET` | `/api/alm/issues/search` | 접근 가능한 프로젝트 | 조건 검색·페이징(최대 200). 응답 `truncated`=뒤에 더 있음. 검색어의 `%`·`_`는 글자 그대로. `triage=true\|false`(2026-10-24) — 생략하면 조건 없음(옛 동작), `false`면 트리아지 대기열 밖만(보드·백로그 목록 — `total`도 서버가 맞춘다), `true`면 대기열(보류 포함)만. AQL `triage`와 같은 판정. `/issues/aggregate`도 같은 파라미터 |
+| `GET` | `/api/alm/issues/search` | 접근 가능한 프로젝트 | 조건 검색·페이징(최대 200). 응답 `truncated`=뒤에 더 있음. 검색어의 `%`·`_`는 글자 그대로. `triage=true\|false`(2026-10-24) — 생략하면 조건 없음(옛 동작), `false`면 트리아지 대기열 밖만(보드·백로그 목록 — `total`도 서버가 맞춘다), `true`면 대기열(보류 포함)만. AQL `triage`와 같은 판정. `noSprint=true`면 스프린트 없는 이슈만(백로그; 생략·`false`는 조건 없음). `/issues/aggregate`도 같은 파라미터. 정렬 `sort=rank`는 보드·백로그 순서(sortOrder, key) — 기본 방향이 desc라 `dir=asc`를 함께 준다 |
 | `GET` | `/api/alm/issues/aggregate` | 접근 가능한 프로젝트 | 조건 집계(GROUP BY) — 진행률·통계는 목록 대신 이것으로 센다 |
 | `POST` | `/api/alm/issues/query` | 접근 가능한 프로젝트 | **AQL** 검색 — 아래 "AQL" 절 |
 | `POST` | `/api/alm/issues/query/validate` | 인증 | AQL 문법 검사(에디터 실시간) |
@@ -124,6 +125,7 @@ dev 오프셋 프로필은 `--args='--spring.profiles.active=dev'`를 붙인다.
 | `GET` | `/api/alm/attachments/{id}/inline` | VIEW | 인라인(래스터 이미지만) |
 | `DELETE` | `/api/alm/attachments/{id}` | EDIT | 삭제(오브젝트는 커밋 뒤 정리) |
 | `GET` | `/api/alm/projects/{projectId}/changes` | VIEW | 변경 이력(리포트 원천) — `field`·`sprintId`·`since`(포함)·`until`(배타)·`limit`(기본·최대 20000). 넘으면 최신 쪽만 남기고 `X-Result-Truncated: true` |
+| `GET` | `/api/alm/projects/{projectId}/links` | VIEW | 프로젝트의 이슈 링크 묶음 `[{id, sourceId, targetId, type}]` — 출발이나 도착이 이 프로젝트, id 순 최대 10000건, `X-Total-Count`는 자르기 전 건수. 한쪽이라도 보관된 이슈면 빠진다. 다른 프로젝트 이슈는 id만 나온다 |
 | `GET` | `/api/alm/issues/{issueId}/links` | VIEW | 이슈 링크 — 반대편 프로젝트를 볼 수 없으면 `restricted: true`이고 `other`는 키·타입·상태만(제목 "볼 수 없는 이슈") |
 | `POST` | `/api/alm/issues/{issueId}/links` | 원본 EDIT + 대상 VIEW | 이슈 연결 |
 | `DELETE` | `/api/alm/comments/{id}`, `/api/alm/worklogs/{id}` | 작성자(지금 VIEW) 또는 프로젝트 ADMIN | 댓글·워크로그 삭제. 댓글 수정은 작성자(지금 VIEW)만 |
@@ -217,7 +219,9 @@ org-service `member_profile`(V7)로 옮겼다. `user_preference`의 `avatar_key`
 
 순서는 두 종류의 그룹으로 관리한다 — 보드 컬럼(프로젝트+스프린트+상태)과 랭크 그룹
 (프로젝트+스프린트, 상태 무관)이다. `move`는 컬럼 안에서, `rank`는 랭크 그룹 안에서 `beforeId`
-앞에 놓고 그룹 전체를 1..n으로 다시 매긴다. 떠난 그룹도 함께 조밀해진다. `beforeId`가 대상 그룹에
+앞에 놓는다. 번호 사이를 1024씩 띄워 두고 사이 값을 줘서 옮긴 이슈 말고는 거의 고치지 않는다 — 응답의 `order`는
+**크기 비교로만** 쓴다(빈 번호·0·음수가 있다). 자리가 모자라 다른 이슈를 밀 때는 프로젝트 전체의 순서를 지킨다 — 칸반과
+프로젝트 목록은 여러 스프린트를 같은 번호로 섞어 정렬한다. 그룹을 엔티티로 올리지 않는다(`issue/IssueRankGroups`). `beforeId`가 대상 그룹에
 없으면 오류가 아니라 맨 뒤다 — 드래그 도중 다른 사용자가 그 이슈를 옮겼을 수 있고, 화면은 이동 후
 항상 재조회한다. 두 연산 모두 프로젝트 행을 잠그고 한 트랜잭션에서 끝내며, 순서는 사용자가 편집
 폼에서 보고 있던 값이 아니므로 `version`을 올리지 않는다(드래그가 남의 저장을 409로 만들지 않는다).
@@ -423,6 +427,13 @@ WHERE i.resolution IS NULL
 - 열에 놓을 때의 대상 상태(기획 C4 "가용 전환 중 첫 번째")는 화면이 고른다 — 열의 `statuses` 중 `GET .../transitions`에서
   `available`인 첫 번째로 `move`를 부른다.
 
+### 보드 이슈의 크기 규칙 — `GET /boards/{id}/issues`
+
+- **칸반 14일 규칙**: 완료 분류(kind=complete) 상태이면서 해결일(없으면 수정 시각)이 14일보다 오래된 이슈는 빠진다(지라 칸반
+  기본 동작). 지운 것이 아니다 — 검색·AQL에는 그대로 나온다. 스크럼(활성 스프린트)에는 이 규칙이 없다.
+- **상한 2000**: 두 종류 모두 보드 순서(sortOrder, key)로 앞 2000건만 읽는다. 본문은 예전 그대로 배열이고, 자르기 전 건수를
+  `X-Total-Count` 헤더로 준다(칸반은 14일 규칙을 적용한 뒤의 수). 헤더 값이 본문 길이보다 크면 잘린 것이다.
+
 ### 도메인 이벤트(서비스 내부)
 
 `event/domain/` — `IssueCreatedEvent`·`IssueUpdatedEvent`(`changedFields`)·`IssueTransitionedEvent`(`fromStatus`·`toStatus`·
@@ -623,6 +634,19 @@ order   := field ("ASC" | "DESC")?
 
 `~` 검색에서 사용자가 친 `%`와 `_`는 **글자 그대로**다. LIKE 와일드카드로 새지 않게 이스케이프하므로
 `text ~ "%"`가 전체를 매치하지 않고 `_`가 아무 한 글자로 번지지 않는다.
+
+### 텍스트 검색 인덱스
+
+`text`(서버 검색)와 AQL `~`는 대소문자를 무시한 부분일치다. 길이마다 타는 인덱스가 다르고 결과의 뜻은 같다.
+
+| 검색어 | 인덱스 |
+|---|---|
+| 세 글자 이상 | `pg_trgm` GIN(V42) — 확장을 못 만드는 DB에서는 건너뛰고 순차 스캔 |
+| 두 글자 | `issue_text_gram`(V51) — 이어진 두 글자 배열 + GIN. 확장이 필요 없다. 조건은 `issue/TwoCharSearch` |
+| 한 글자 | 없음(순차 스캔) |
+
+`issue_text_gram`은 트리거가 채운다 — 이슈 생성과 제목·설명이 실제로 바뀐 수정에서만 돈다(보드 이동·랭크에는 안 돈다).
+애플리케이션은 이 테이블에 쓰지 않는다. V50(순서 번호 벌리기)·V51(기존 이슈 풀기)이 전 이슈를 한 번씩 돌아 이슈 10만 건이면 첫 기동이 몇 분 늦다. 그동안 이슈 읽기는 된다.
 
 ### 한계
 

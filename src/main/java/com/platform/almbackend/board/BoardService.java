@@ -21,11 +21,14 @@ import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -57,6 +60,10 @@ import java.util.UUID;
 public class BoardService {
     private static final Set<String> TYPES = Set.of("scrum", "kanban");
     private static final Set<String> SWIMLANES = Set.of("none", "assignee", "epic");
+    /** 보드 한 장이 내주는 최대 이슈 수 — 넘는 몫은 전체 건수(X-Total-Count)로만 알린다(ALM-2) */
+    static final int MAX_ISSUES = 2000;
+    /** 칸반에서 완료 이슈가 남아 있는 기간 — 지라 칸반 기본값과 같다 */
+    static final Duration KANBAN_DONE_RETENTION = Duration.ofDays(14);
     private static final TypeReference<List<Column>> COLUMNS = new TypeReference<>() {};
 
     private final BoardRepository boards;
@@ -85,6 +92,10 @@ public class BoardService {
     public record BoardResponse(long id, long projectId, String name, String type, Filter filter,
                                 List<Column> columns, String swimlane, boolean isDefault, Instant createdAt,
                                 String columnMode, List<ResolvedColumn> resolvedColumns, List<String> unmappedStatuses) {}
+    /** 보드 이슈 — {@code total}은 상한으로 자르기 전 건수(칸반은 오래된 완료를 뺀 뒤) */
+    public record BoardIssues(List<IssueResponse> items, long total) {
+        static BoardIssues empty() { return new BoardIssues(List.of(), 0); }
+    }
     public record BoardRequest(String name, String type, Filter filter, List<Column> columns, String swimlane, Boolean isDefault) {}
 
     @Transactional(readOnly = true)
@@ -157,29 +168,54 @@ public class BoardService {
      * 조건은 전부 DB 술어로 내린다(감사 A-07): 예전에는 프로젝트 전 이슈를 메모리에 올려 자바 스트림으로
      * 걸렀다. 보드는 DnD·인라인 생성마다 다시 읽는 가장 잦은 경로다. 스크럼은 (project, sprint, sort) 인덱스,
      * 담당자는 V27 (assignee, project) 인덱스, 라벨은 EXISTS(V27 issue_label(label))로 탄다.
+     *
+     * <p>크기 규칙(ALM-2): 칸반은 끝난 지 {@link #KANBAN_DONE_RETENTION}이 지난 완료 이슈를 빼고(지라 칸반 기본 동작),
+     * 두 종류 모두 보드 순서로 앞 {@link #MAX_ISSUES}건만 읽는다 — 엔티티를 그보다 많이 올리지 않는다.
      */
     @Transactional(readOnly = true)
-    public List<IssueResponse> issues(long userId, long boardId) {
+    public BoardIssues issues(long userId, long boardId) {
         Board board = requireBoard(boardId);
         projectService.require(userId, board.getProjectId(), AlmAction.VIEW);
         long projectId = board.getProjectId();
         Long activeSprintId = null;
         if ("scrum".equals(board.getType())) {
             Sprint active = sprints.findByProjectIdAndState(projectId, SprintState.ACTIVE).orElse(null);
-            if (active == null) return List.of();
+            if (active == null) return BoardIssues.empty();
             activeSprintId = active.getId();
         }
         Filter filter = read(board.getFilterJson());
         Specification<Issue> spec = boardSpec(projectId, activeSprintId, filter);
+        SettingsBody body = settings.body(projectId);
+        if (activeSprintId == null) {
+            spec = spec.and(notLongDone(completeStatuses(body), Instant.now().minus(KANBAN_DONE_RETENTION)));
+        }
         // 열 매핑 보드(C4): 어느 열에도 없는 상태의 이슈는 보드에 나오지 않는다(지라와 같다)
-        BoardResponse layout = response(board);
+        BoardResponse layout = response(board, body);
         if ("mapped".equals(layout.columnMode())) {
             List<String> placed = layout.resolvedColumns().stream().flatMap(c -> c.statuses().stream()).toList();
-            if (placed.isEmpty()) return List.of();
+            if (placed.isEmpty()) return BoardIssues.empty();
             spec = spec.and((root, query, cb) -> root.get("status").in(placed));
         }
-        List<Issue> visible = issues.findAll(spec, Sort.by(Sort.Order.asc("sortOrder"), Sort.Order.asc("key")));
-        return issueResponses.of(visible);
+        // 건수 질의는 상한에 닿았을 때만 나간다(첫 페이지가 덜 차면 그 길이가 전체다)
+        Page<Issue> visible = issues.findAll(spec, PageRequest.of(0, MAX_ISSUES,
+                Sort.by(Sort.Order.asc("sortOrder"), Sort.Order.asc("key"))));
+        return new BoardIssues(issueResponses.of(visible.getContent()), visible.getTotalElements());
+    }
+
+    /** 완료 의미 상태 id — {@link SchemeService#isComplete(SettingsBody, String)}와 같은 판정(본문에 없는 옛 id는 done만) */
+    private static List<String> completeStatuses(SettingsBody body) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (SettingsBody.WorkflowStatus s : body.statuses()) ids.add(s.id());
+        ids.add("done");
+        ids.removeIf(id -> !SchemeService.isComplete(body, id));
+        return List.copyOf(ids);
+    }
+
+    /** "완료이면서 cutoff보다 먼저 끝난 이슈"를 뺀다 — 끝난 시각은 해결일, 없으면 수정 시각 */
+    static Specification<Issue> notLongDone(List<String> completeStatuses, Instant cutoff) {
+        return (root, query, cb) -> completeStatuses.isEmpty() ? cb.conjunction() : cb.or(
+                cb.not(root.get("status").in(completeStatuses)),
+                cb.greaterThanOrEqualTo(cb.coalesce(root.<Instant>get("resolvedAt"), root.<Instant>get("updatedAt")), cutoff));
     }
 
     /** 보드 조건 — 저장 필터의 의미는 예전 메모리 필터와 같다(담당자 "unassigned"=미지정, 라벨은 하나라도 겹치면) */
@@ -259,13 +295,17 @@ public class BoardService {
     }
 
     private BoardResponse response(Board board) {
+        return response(board, settings.body(board.getProjectId()));
+    }
+
+    private BoardResponse response(Board board, SettingsBody body) {
         List<Column> stored;
         try {
             stored = json.readValue(board.getColumnsJson(), COLUMNS);
         } catch (JsonProcessingException e) {
             stored = List.of();
         }
-        List<SettingsBody.WorkflowStatus> statuses = settings.body(board.getProjectId()).statuses().stream()
+        List<SettingsBody.WorkflowStatus> statuses = body.statuses().stream()
                 .sorted(Comparator.comparingInt(SettingsBody.WorkflowStatus::order)).toList();
         Set<String> known = new HashSet<>();
         for (SettingsBody.WorkflowStatus s : statuses) known.add(s.id());

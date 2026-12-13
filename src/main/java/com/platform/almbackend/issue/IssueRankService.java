@@ -20,7 +20,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -48,7 +47,7 @@ public class IssueRankService {
     /**
      * 보드 컬럼 이동. `sortOrder`는 랭크 그룹(프로젝트+스프린트) 하나에만 존재하는 단일 순서열이고
      * 보드 컬럼은 그 순서열을 상태로 거른 결과다 — 컬럼마다 따로 1부터 매기면 같은 그룹 안에서
-     * 번호가 충돌한다. 그래서 컬럼 기준으로 자리를 찾은 뒤 그룹 전체를 다시 매긴다.
+     * 번호가 충돌한다. 그래서 컬럼 기준으로 자리를 찾되 번호는 그룹 순서열에서 받는다({@link IssueRankGroups}).
      */
     public IssueResponse move(long userId, long issueId, IssueMoveRequest request) {
         Issue snapshot = locks.requireIssue(issueId);
@@ -66,6 +65,7 @@ public class IssueRankService {
         String previousStatus = issue.getStatus();
         IssueActivityService.Snapshot moveSnapshot = IssueActivityService.Snapshot.of(issue);
         IssueDomainEventPublisher.Before domainBefore = IssueDomainEventPublisher.Before.of(issue);
+        IssueRankGroups.Slot from = IssueRankGroups.Slot.of(issue);
         issue.moveTo(status, issue.getSortOrder());
         // 해결(A1): 보드 이동은 해결을 지정하지 않는다 — 완료로 들어가면 기본값, 나가면 비움
         issue.changeResolution(ResolutionRule.resolve(
@@ -74,11 +74,7 @@ public class IssueRankService {
         workflow.assertValidators(used, issue);
         // 후처리가 담당자를 바꾸면 편집 폼이 보는 값이 바뀐 것이라 버전을 올린다(남의 열린 폼이 되돌리지 않게)
         if (workflow.applyPostFunctions(used, issue, userId)) issue.bumpVersion();
-        List<Issue> group = rankGroups.without(issue, issue.getSprintId());
-        int insertAt = IssueRankGroups.indexOfInColumn(group, request.beforeId(), status);
-        if (insertAt < 0) insertAt = IssueRankGroups.afterLastOfStatus(group, status);
-        group.add(insertAt, issue);
-        IssueRankGroups.resequence(group);
+        rankGroups.placeInColumn(issue, from, request.beforeId(), status);
         changeLog.recordChanges(userId, issue, previousStatus, issue.getSprintId());
         activityLog.recordUpdate(userId, moveSnapshot, issue);
         // 상태가 실제로 바뀐 이동만 편집과 같은 알림을 탄다. 같은 컬럼 안의 순서 변경은 알리지 않는다.
@@ -105,17 +101,9 @@ public class IssueRankService {
         if (sprintId != null) sprintService.requireSprintInProject(sprintId, issue.getProjectId());
         Long previousSprintId = issue.getSprintId();
         IssueDomainEventPublisher.Before domainBefore = IssueDomainEventPublisher.Before.of(issue);
-        List<Issue> source = Objects.equals(previousSprintId, sprintId)
-                ? List.of()
-                : rankGroups.without(issue, previousSprintId);
+        IssueRankGroups.Slot from = IssueRankGroups.Slot.of(issue);
         issue.rankTo(sprintId, issue.getSortOrder());
-        List<Issue> group = rankGroups.without(issue, sprintId);
-        int insertAt = IssueRankGroups.indexOf(group, request == null ? null : request.beforeId());
-        if (insertAt < 0) insertAt = group.size();
-        group.add(insertAt, issue);
-        IssueRankGroups.resequence(group);
-        // 떠난 그룹도 다시 조밀하게 만든다 — 그룹이 항상 1..n이면 이후 삽입 위치 계산이 단순하다.
-        IssueRankGroups.resequence(source);
+        rankGroups.placeInGroup(issue, from, request == null ? null : request.beforeId());
         changeLog.recordChanges(userId, issue, issue.getStatus(), previousSprintId);
         events.afterCommit(AlmEvents.issueUpdated(userId, issue));
         // 랭크는 상태를 바꾸지 않는다 — 본문(상태 의미)이 필요 없다

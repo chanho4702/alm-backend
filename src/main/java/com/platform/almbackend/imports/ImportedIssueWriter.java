@@ -7,6 +7,7 @@ import com.platform.almbackend.collab.IssueActivityService;
 import com.platform.almbackend.domain.Component;
 import com.platform.almbackend.domain.ImportOrigin;
 import com.platform.almbackend.domain.Issue;
+import com.platform.almbackend.issue.IssueRankGroups;
 import com.platform.almbackend.domain.IssueLink;
 import com.platform.almbackend.domain.IssueResolution;
 import com.platform.almbackend.domain.LinkTypeDef;
@@ -121,7 +122,7 @@ public class ImportedIssueWriter {
         String description = request.description() == null ? "" : ImportedHtml.sanitize(request.description());
         Issue issue = Issue.of(projectId, request.number(), key, next.title, description, next.type, next.status,
                 next.priority, next.assigneeId, request.reporterId(), null, null, next.dueDate, next.estimateHours,
-                next.labels, issues.findMaxSortOrderByProjectId(projectId) + 1);
+                next.labels, IssueRankGroups.after(issues.findMaxSortOrderByProjectId(projectId)));
         issue.markImported(ImportSupport.authorName(request.reporterId(), request.reporterName()), request.sourceUrl());
         issue.changeResolution(next.resolution);
         issue.replaceComponents(next.componentIds);

@@ -16,6 +16,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import static com.platform.almbackend.TestAuth.asUser;
+import static com.platform.almbackend.TestRank.rank;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -114,9 +115,9 @@ class SprintRankControllerTest {
         mvc.perform(get("/api/alm/issues/{id}", unfinished).with(asUser(1, "Alice")))
                 .andExpect(jsonPath("$.sprintId").doesNotExist())
                 // 백로그 맨 뒤 — 이미 있던 이슈 다음 자리다.
-                .andExpect(jsonPath("$.order").value(2));
+                .andExpect(rank(issues, 2));
         mvc.perform(get("/api/alm/issues/{id}", backlog).with(asUser(1, "Alice")))
-                .andExpect(jsonPath("$.order").value(1));
+                .andExpect(rank(issues, 1));
 
         mvc.perform(post("/api/alm/sprints/{id}/complete", sprintId).with(asUser(1, "Alice")))
                 .andExpect(status().isConflict());
@@ -133,7 +134,7 @@ class SprintRankControllerTest {
                         .content("{\"status\":\"todo\",\"beforeId\":" + second + "}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("todo"))
-                .andExpect(jsonPath("$.order").value(2))
+                .andExpect(rank(issues, 2))
                 // 순서 변경은 편집 폼의 낙관적 락과 무관하다 — version은 그대로다.
                 .andExpect(jsonPath("$.version").value(1));
 
@@ -153,7 +154,7 @@ class SprintRankControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"todo\",\"beforeId\":" + other + "}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.order").value(3));
+                .andExpect(rank(issues, 3));
 
         assertOrder(other, 1);
         assertOrder(first, 2);
@@ -170,7 +171,7 @@ class SprintRankControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"todo\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.order").value(2));
+                .andExpect(rank(issues, 2));
 
         // todo A(1) → todo B(2) → done X(3): 세 값이 모두 다르다.
         assertOrder(todoA, 1);
@@ -198,7 +199,7 @@ class SprintRankControllerTest {
                         .content("{\"sprintId\":" + sprintId + ",\"beforeId\":" + sprintFirst + "}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.sprintId").value(sprintId))
-                .andExpect(jsonPath("$.order").value(1));
+                .andExpect(rank(issues, 1));
 
         assertOrder(sprintFirst, 2);
         assertOrder(backlogFirst, 1);
@@ -207,7 +208,7 @@ class SprintRankControllerTest {
         mvc.perform(post("/api/alm/issues/{id}/rank", backlogSecond).with(asUser(1, "Alice")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.sprintId").doesNotExist())
-                .andExpect(jsonPath("$.order").value(2));
+                .andExpect(rank(issues, 2));
         assertOrder(sprintFirst, 1);
     }
 
@@ -240,7 +241,7 @@ class SprintRankControllerTest {
                                 """.formatted(sprintId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.sprintId").value(sprintId))
-                .andExpect(jsonPath("$.order").value(2))
+                .andExpect(rank(issues, 2))
                 .andExpect(jsonPath("$.version").value(2));
 
         assertOrder(existing, 1);
@@ -267,7 +268,7 @@ class SprintRankControllerTest {
     private void assertOrder(long issueId, int expected) throws Exception {
         mvc.perform(get("/api/alm/issues/{id}", issueId).with(asUser(1, "Alice")))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.order").value(expected));
+                .andExpect(rank(issues, expected));
     }
 
     private long createProject(String key, String name) throws Exception {

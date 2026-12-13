@@ -16,6 +16,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -162,6 +164,168 @@ class ScaleContractTest {
         updateFilter(kanban, "{\"assigneeIds\":[],\"types\":[],\"labels\":[\"ui\"]}");
         mvc.perform(get("/api/alm/boards/{id}/issues", kanban).with(asUser(1, "Alice")))
                 .andExpect(jsonPath("$.length()").value(2));
+    }
+
+    // ── ALM-2 보드·목록 상한, 백로그 조건 ──
+
+    @Test
+    void 칸반은_끝난_지_14일이_지난_완료_이슈를_빼고_스크럼은_그대로_둔다() throws Exception {
+        long sprint = id(mvc.perform(post("/api/alm/projects/{id}/sprints", projectId).with(asUser(1, "Alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"S1\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String inSprint = "{\"sprintId\":" + sprint + "}";
+        long openOld = createIssue("오래 손대지 않은 할 일", inSprint);
+        long justInside = createIssue("14일에서 1분 모자람", inSprint);
+        long justOutside = createIssue("14일에서 1분 지남", inSprint);
+        long noResolvedRecent = createIssue("해결일 없음·최근 수정", inSprint);
+        long noResolvedOld = createIssue("해결일 없음·오래된 수정", inSprint);
+        long resolvedRecentlyUpdatedLong = createIssue("해결일이 수정 시각보다 우선", inSprint);
+        Instant boundary = Instant.now().minus(Duration.ofDays(14));
+        Instant ancient = boundary.minus(Duration.ofDays(100));
+        Instant inside = boundary.plusSeconds(60);
+        Instant outside = boundary.minusSeconds(60);
+        stamp(openOld, "todo", null, ancient);
+        stamp(justInside, "done", inside, ancient);
+        stamp(justOutside, "done", outside, Instant.now());
+        stamp(noResolvedRecent, "done", null, inside);
+        stamp(noResolvedOld, "done", null, outside);
+        stamp(resolvedRecentlyUpdatedLong, "done", Instant.now(), ancient);
+
+        long kanban = createKanban();
+        mvc.perform(get("/api/alm/boards/{id}/issues", kanban).with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "4"))
+                .andExpect(jsonPath("$.length()").value(4))
+                .andExpect(jsonPath("$[0].id").value(openOld))
+                .andExpect(jsonPath("$[1].id").value(justInside))
+                .andExpect(jsonPath("$[2].id").value(noResolvedRecent))
+                .andExpect(jsonPath("$[3].id").value(resolvedRecentlyUpdatedLong));
+
+        long scrum = boards().get(0);
+        mvc.perform(get("/api/alm/boards/{id}/issues", scrum).with(asUser(1, "Alice")))
+                .andExpect(header().string("X-Total-Count", "0"));
+        mvc.perform(post("/api/alm/sprints/{id}/start", sprint).with(asUser(1, "Alice"))).andExpect(status().isOk());
+        mvc.perform(get("/api/alm/boards/{id}/issues", scrum).with(asUser(1, "Alice")))
+                .andExpect(header().string("X-Total-Count", "6"))
+                .andExpect(jsonPath("$.length()").value(6));
+    }
+
+    @Test
+    void 보드는_보드_순서로_2000건까지_주고_전체_건수를_헤더로_알린다() throws Exception {
+        long first = createIssue("기준", "{}");
+        fillIssues(first, 2001);
+        long last = createIssue("맨 뒤", "{}");
+        jdbc.update("update issue set sort_order = 0 where id = ?", last);
+        long kanban = createKanban();
+        String body = mvc.perform(get("/api/alm/boards/{id}/issues", kanban).with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "2003"))
+                .andReturn().getResponse().getContentAsString();
+        JsonNode rows = JSON.readTree(body);
+        assertThat(rows).hasSize(2000);
+        assertThat(rows.get(0).get("id").asLong()).isEqualTo(last);
+        assertThat(rows.get(1).get("id").asLong()).isEqualTo(first);
+
+        long sprint = id(mvc.perform(post("/api/alm/projects/{id}/sprints", projectId).with(asUser(1, "Alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"S1\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        jdbc.update("update issue set sprint_id = ?", sprint);
+        mvc.perform(post("/api/alm/sprints/{id}/start", sprint).with(asUser(1, "Alice"))).andExpect(status().isOk());
+        mvc.perform(get("/api/alm/boards/{id}/issues", boards().get(0)).with(asUser(1, "Alice")))
+                .andExpect(header().string("X-Total-Count", "2003"))
+                .andExpect(jsonPath("$.length()").value(2000));
+    }
+
+    @Test
+    void 칸반_조회는_설정_본문을_스크럼처럼_한_번만_푼다() throws Exception {
+        long sprint = id(mvc.perform(post("/api/alm/projects/{id}/sprints", projectId).with(asUser(1, "Alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"S1\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(post("/api/alm/sprints/{id}/start", sprint).with(asUser(1, "Alice"))).andExpect(status().isOk());
+        long scrum = boards().get(0);
+        long kanban = createKanban();
+        // 스크럼은 활성 스프린트를 찾는 질의가 하나 더 있다
+        assertThat(boardStatements(kanban)).isEqualTo(boardStatements(scrum) - 1);
+    }
+
+    private long boardStatements(long board) throws Exception {
+        org.hibernate.stat.Statistics statistics = context.getBean(jakarta.persistence.EntityManagerFactory.class)
+                .unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        statistics.setStatisticsEnabled(true);
+        statistics.clear();
+        mvc.perform(get("/api/alm/boards/{id}/issues", board).with(asUser(1, "Alice"))).andExpect(status().isOk());
+        statistics.setStatisticsEnabled(false);
+        return statistics.getPrepareStatementCount();
+    }
+
+    @Test
+    void 프로젝트_이슈_목록은_5000건까지_주고_넘으면_400으로_검색을_안내한다() throws Exception {
+        long first = createIssue("기준", "{}");
+        fillIssues(first, 4999);
+        // 트리아지 대기열은 목록에 없으므로 건수에도 들지 않는다
+        long queued = createIssue("대기열", "{}");
+        jdbc.update("update issue set triage_state = 'PENDING' where id = ?", queued);
+        mvc.perform(get("/api/alm/projects/{id}/issues", projectId).with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(5000))
+                .andExpect(jsonPath("$[0].id").value(first))
+                .andExpect(jsonPath("$[1].key").value("SC-10001"))
+                .andExpect(jsonPath("$[4999].key").value("SC-14999"));
+
+        createIssue("5001번째", "{}");
+        mvc.perform(get("/api/alm/projects/{id}/issues", projectId).with(asUser(1, "Alice")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("/api/alm/issues/search")));
+    }
+
+    @Test
+    void noSprint는_스프린트_없는_이슈만_잡고_rank는_보드_순서로_준다() throws Exception {
+        long sprint = id(mvc.perform(post("/api/alm/projects/{id}/sprints", projectId).with(asUser(1, "Alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"S1\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        long a = createIssue("백로그 가", "{}");
+        long b = createIssue("백로그 나", "{}");
+        createIssue("스프린트", "{\"sprintId\":" + sprint + "}");
+        jdbc.update("update issue set sort_order = 10 where id = ?", a);
+        jdbc.update("update issue set sort_order = 5 where id = ?", b);
+
+        mvc.perform(get("/api/alm/issues/search").param("noSprint", "true").param("sort", "rank").param("dir", "asc")
+                        .with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(b))
+                .andExpect(jsonPath("$.items[1].id").value(a));
+        mvc.perform(get("/api/alm/issues/aggregate").param("noSprint", "true").param("groupBy", "status").with(asUser(1, "Alice")))
+                .andExpect(jsonPath("$.total").value(2));
+        // false와 생략은 조건 없음
+        mvc.perform(get("/api/alm/issues/search").param("noSprint", "false").with(asUser(1, "Alice")))
+                .andExpect(jsonPath("$.total").value(3));
+        mvc.perform(get("/api/alm/issues/search").param("noSprint", "true").param("sprintId", String.valueOf(sprint))
+                        .with(asUser(1, "Alice")))
+                .andExpect(jsonPath("$.total").value(0));
+    }
+
+    private void stamp(long issueId, String status, Instant resolvedAt, Instant updatedAt) {
+        jdbc.update("update issue set status = ?, resolved_at = ?, updated_at = ? where id = ?", status,
+                resolvedAt == null ? null : java.time.OffsetDateTime.ofInstant(resolvedAt, java.time.ZoneOffset.UTC),
+                java.time.OffsetDateTime.ofInstant(updatedAt, java.time.ZoneOffset.UTC), issueId);
+    }
+
+    /** 기준 이슈를 count건 복제한다 — 순서는 기준 뒤 */
+    private void fillIssues(long template, int count) {
+        jdbc.update("""
+                insert into issue (project_id, issue_number, issue_key, title, description, issue_type, status, priority,
+                                   reporter_id, sort_order, version, created_at, updated_at)
+                select i.project_id, 10000 + n.x, 'SC-' || (10000 + n.x), i.title, i.description, i.issue_type, i.status, i.priority,
+                       i.reporter_id, 10000 + n.x, 1, i.created_at, i.updated_at
+                  from issue i cross join system_range(1, ?) n where i.id = ?
+                """, count, template);
+    }
+
+    private long createKanban() throws Exception {
+        return id(mvc.perform(post("/api/alm/projects/{id}/boards", projectId).with(asUser(1, "Alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"칸반\",\"type\":\"kanban\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
     }
 
     // ── A-08 변경 이력 기간·상한 ──

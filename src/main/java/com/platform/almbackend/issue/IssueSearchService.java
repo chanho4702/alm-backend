@@ -74,7 +74,7 @@ public class IssueSearchService {
     /** 레지스트리에 없는 상태(정리 전 잔여값)를 분류 집계에서 모으는 키 */
     public static final String UNCATEGORIZED = "uncategorized";
     private static final int MAX_SIZE = 200;
-    private static final Set<String> SORTS = Set.of("updated", "created", "due", "priority", "key", "title", "status", "type");
+    private static final Set<String> SORTS = Set.of("updated", "created", "due", "priority", "key", "title", "status", "type", "rank");
     /** 카드 배치 한도 — W3 스펙 §4.1 임시값(실사용 뒤 조정) */
     static final int MAX_CARD_KEYS = 50;
     /** 이슈 키 형식 — 프로젝트 키(ProjectCreateRequest) + 1~9자리 번호. 대문자화한 뒤 본다 */
@@ -93,6 +93,7 @@ public class IssueSearchService {
     private final SchemeService schemeService;
     private final SchemeQueries schemeQueries;
     private final MemberDirectory directory;
+    private final TwoCharSearch twoChar;
 
     @PersistenceContext
     private EntityManager em;
@@ -128,7 +129,19 @@ public class IssueSearchService {
              * 트리아지 대기열(V35) — null이면 조건 없음(옛 동작), true면 대기열 이슈만, false면 대기열 밖만(보드·백로그 목록).
              * AQL {@code triage = true|false}와 같은 판정(triage_state 유무 — 보류 중인 SNOOZED도 대기열이다).
              */
-            Boolean triage) {
+            Boolean triage,
+            /** true면 스프린트 없는 이슈만(백로그). null·false는 조건 없음. {@code sprintId}와 함께 주면 AND라 0건이다 */
+            Boolean noSprint) {
+        /** 스프린트 없음 조건 없는 옛 생성자 */
+        public Criteria(List<Long> projectIds, String text, List<String> statuses, List<String> statusCategories,
+                        boolean openOnly, List<String> priorities, List<String> types, List<String> assignees,
+                        List<String> labels, List<Long> componentIds, Long sprintId, Long parentId, Long fixVersionId,
+                        LocalDate dueBefore, LocalDate dueFrom, LocalDate dueTo, Instant updatedSince, String sort, String dir,
+                        Boolean triage) {
+            this(projectIds, text, statuses, statusCategories, openOnly, priorities, types, assignees, labels, componentIds,
+                    sprintId, parentId, fixVersionId, dueBefore, dueFrom, dueTo, updatedSince, sort, dir, triage, null);
+        }
+
         /** 트리아지 조건 없는 옛 생성자 */
         public Criteria(List<Long> projectIds, String text, List<String> statuses, List<String> statusCategories,
                         boolean openOnly, List<String> priorities, List<String> types, List<String> assignees,
@@ -371,8 +384,11 @@ public class IssueSearchService {
         if (!scope.exclude().isEmpty()) where.add(cb.not(root.get("projectId").in(scope.exclude())));
         if (c.text() != null && !c.text().isBlank()) {
             // 사용자가 친 %·_는 글자 그대로다 — AQL의 ~와 같은 규칙(이스케이프 없으면 "%"가 전체를 잡는다)
-            String like = "%" + LikePatterns.escape(c.text().trim().toLowerCase(Locale.ROOT)) + "%";
-            where.add(cb.or(
+            String term = c.text().trim().toLowerCase(Locale.ROOT);
+            String like = "%" + LikePatterns.escape(term) + "%";
+            Predicate indexed = twoChar.contains(cb, root.get("id"), term,
+                    TwoCharSearch.Field.TITLE, TwoCharSearch.Field.DESCRIPTION, TwoCharSearch.Field.KEY);
+            where.add(indexed != null ? indexed : cb.or(
                     cb.like(cb.lower(root.get("title")), like, LikePatterns.ESCAPE),
                     cb.like(cb.lower(root.get("description")), like, LikePatterns.ESCAPE),
                     cb.like(cb.lower(root.get("key")), like, LikePatterns.ESCAPE)));
@@ -421,6 +437,7 @@ public class IssueSearchService {
             where.add(cb.exists(sub));
         }
         if (c.sprintId() != null) where.add(cb.equal(root.get("sprintId"), c.sprintId()));
+        if (Boolean.TRUE.equals(c.noSprint())) where.add(cb.isNull(root.get("sprintId")));
         if (c.parentId() != null) where.add(cb.equal(root.get("parentId"), c.parentId()));
         if (c.fixVersionId() != null) where.add(cb.equal(root.get("fixVersionId"), c.fixVersionId()));
         // 마감일 조건은 마감일 없는 이슈를 절대 잡지 않는다(비교가 null이면 거짓)
@@ -448,6 +465,11 @@ public class IssueSearchService {
             case "priority" -> orders.add(direction(cb, priorityRank(cb, root, registry), asc));
             case "title" -> orders.add(direction(cb, cb.lower(root.get("title")), asc));
             case "type" -> orders.add(direction(cb, root.get("type"), asc));
+            case "rank" -> {
+                // 보드·백로그와 같은 순서(sortOrder, key) — idx_issue_project_sort
+                orders.add(direction(cb, root.get("sortOrder"), asc));
+                orders.add(direction(cb, root.get("key"), asc));
+            }
             case "status" -> {
                 orders.add(direction(cb, statusRank(cb, root, registry), asc));
                 orders.add(direction(cb, root.get("status"), asc));

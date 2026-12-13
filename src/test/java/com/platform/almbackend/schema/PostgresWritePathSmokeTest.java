@@ -103,6 +103,21 @@ class PostgresWritePathSmokeTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.sprintId").doesNotExist());
 
+        // 프로젝트 단위 묶음 조회 — 연결(UNION 네이티브 질의)·작업 기록(이슈 조인)
+        mvc.perform(post("/api/alm/issues/{id}/links", a).with(asUser(1, "Alice")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"targetId\":" + b + ",\"type\":\"blocks\"}")).andExpect(status().isCreated());
+        mvc.perform(get("/api/alm/projects/{id}/links", project).with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "1"))
+                .andExpect(jsonPath("$[0].sourceId").value(a));
+        mvc.perform(post("/api/alm/issues/{id}/worklogs", a).with(asUser(1, "Alice")).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"hours\":1.5,\"comment\":\"기록\",\"workedOn\":\"2026-12-01\"}")).andExpect(status().isCreated());
+        mvc.perform(get("/api/alm/projects/{id}/worklogs", project).param("since", "2026-12-01").param("until", "2026-12-01")
+                        .with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].issueId").value(a))
+                .andExpect(jsonPath("$[0].issueKey").exists());
+
         // 진행 중 스프린트 시작(부분 유니크 인덱스) → 보드(라벨 EXISTS·담당자 IN)
         mvc.perform(post("/api/alm/sprints/{id}/start", sprint).with(asUser(1, "Alice"))).andExpect(status().isOk());
         long board = JSON.readTree(mvc.perform(get("/api/alm/projects/{id}/boards", project).with(asUser(1, "Alice")))
@@ -167,6 +182,67 @@ class PostgresWritePathSmokeTest {
         mvc.perform(get("/api/alm/projects/statuses").with(asUser(1, "Alice")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$['" + project + "'][0].kind").exists());
+    }
+
+    /** V51 — 두 글자는 곁테이블 인덱스, 나머지 길이는 예전 LIKE. 검색·집계·AQL이 같은 결과를 낸다 */
+    @Test
+    void 두_글자_검색은_PG에서_곁테이블로_찾고_결과는_부분일치와_같다() throws Exception {
+        long project = createProject();
+        createIssue(project, "결제 100% 실패", "{}", null);
+        createIssue(project, "미결제 건 DB 점검", "{}", null);
+        createIssue(project, "결 제 띄어 쓴 것", "{}", null);
+        String key = JSON.readTree(mvc.perform(get("/api/alm/projects/{id}", project).with(asUser(1, "Alice")))
+                .andReturn().getResponse().getContentAsString()).get("key").asText();
+
+        assertThat(searchTotal(project, "결제")).isEqualTo(2);
+        assertThat(searchTotal(project, " 결제 ")).isEqualTo(2);
+        assertThat(searchTotal(project, "db")).isEqualTo(1);
+        assertThat(searchTotal(project, "0%")).isEqualTo(1);
+        assertThat(searchTotal(project, "없음")).isZero();
+        assertThat(searchTotal(project, "결")).isEqualTo(3);
+        assertThat(searchTotal(project, "결제 1")).isEqualTo(1);
+        // 이슈 키도 검색 대상이다(AQL text는 아니다)
+        assertThat(searchTotal(project, key.substring(0, 2).toLowerCase())).isEqualTo(3);
+        mvc.perform(get("/api/alm/issues/aggregate").param("projectIds", String.valueOf(project)).param("text", "결제")
+                        .param("groupBy", "status").with(asUser(1, "Alice")))
+                .andExpect(jsonPath("$.total").value(2));
+
+        String scope = "project = " + key + " AND ";
+        assertThat(aqlTotal(scope + "text ~ \\\"결제\\\"")).isEqualTo(2);
+        assertThat(aqlTotal(scope + "summary ~ \\\"결제\\\"")).isEqualTo(2);
+        assertThat(aqlTotal(scope + "key ~ \\\"pg\\\"")).isEqualTo(3);
+        assertThat(aqlTotal(scope + "text !~ \\\"결제\\\"")).isEqualTo(1);
+        assertThat(aqlTotal(scope + "NOT (text ~ \\\"결제\\\")")).isEqualTo(1);
+
+        // 정말 곁테이블을 쓰는지 — 비우면 두 글자만 0건이 된다
+        jdbc.update("delete from issue_text_gram where issue_id in (select id from issue where project_id = ?)", project);
+        assertThat(searchTotal(project, "결제")).isZero();
+        assertThat(aqlTotal(scope + "text ~ \\\"결제\\\"")).isZero();
+        assertThat(searchTotal(project, "결제 1")).isEqualTo(1);
+    }
+
+    @Test
+    void 칸반_보드의_14일_규칙과_백로그_조건이_PG에서_돈다() throws Exception {
+        long project = createProject();
+        long open = createIssue(project, "할 일", "{}", null);
+        long recent = createIssue(project, "최근 완료", "{}", null);
+        long old = createIssue(project, "오래된 완료", "{}", null);
+        jdbc.update("update issue set status = 'done', resolved_at = now() - interval '13 days' where id = ?", recent);
+        jdbc.update("update issue set status = 'done', resolved_at = now() - interval '15 days' where id = ?", old);
+        long board = id(mvc.perform(post("/api/alm/projects/{id}/boards", project).with(asUser(1, "Alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"칸반\",\"type\":\"kanban\"}"))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        mvc.perform(get("/api/alm/boards/{id}/issues", board).with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "2"))
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(open))
+                .andExpect(jsonPath("$[1].id").value(recent));
+        mvc.perform(get("/api/alm/issues/search").param("projectIds", String.valueOf(project)).param("noSprint", "true")
+                        .param("sort", "rank").param("dir", "asc").with(asUser(1, "Alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(3))
+                .andExpect(jsonPath("$.items[0].id").value(open));
     }
 
     @Test
@@ -251,6 +327,18 @@ class PostgresWritePathSmokeTest {
     }
 
     // ── 헬퍼 ──
+
+    private long searchTotal(long project, String text) throws Exception {
+        return JSON.readTree(mvc.perform(get("/api/alm/issues/search").param("projectIds", String.valueOf(project))
+                        .param("text", text).with(asUser(1, "Alice")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("total").asLong();
+    }
+
+    private long aqlTotal(String aql) throws Exception {
+        return JSON.readTree(mvc.perform(post("/api/alm/issues/query").with(asUser(1, "Alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"aql\":\"" + aql + "\"}"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("total").asLong();
+    }
 
     private long createProject() throws Exception {
         String key = "PG" + KEYS.incrementAndGet();

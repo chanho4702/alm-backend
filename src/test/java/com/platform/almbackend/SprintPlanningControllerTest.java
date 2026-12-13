@@ -17,6 +17,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
 import static com.platform.almbackend.TestAuth.asUser;
+import static com.platform.almbackend.TestRank.rank;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -166,7 +167,7 @@ class SprintPlanningControllerTest {
 
         mvc.perform(get("/api/alm/issues/{id}", unfinished).with(asUser(1, "Alice")))
                 .andExpect(jsonPath("$.sprintId").value(next))
-                .andExpect(jsonPath("$.order").value(1));
+                .andExpect(rank(issues, 1));
         mvc.perform(get("/api/alm/issues/{id}", finished).with(asUser(1, "Alice")))
                 .andExpect(jsonPath("$.sprintId").value(sprintId));
     }

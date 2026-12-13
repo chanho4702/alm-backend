@@ -28,8 +28,12 @@ public interface IssueRepository extends JpaRepository<Issue, Long>, JpaSpecific
     @Query("update Issue i set i.fixVersionId = null where i.fixVersionId = :versionId")
     int clearFixVersion(@Param("versionId") long versionId);
 
+    /** 프로젝트 이슈 목록 API가 내줄 id — 트리아지 대기열(V35) 제외, 보드 순서 */
+    @Query("select i.id from Issue i where i.projectId = :projectId and i.triageState is null order by i.sortOrder asc, i.key asc")
+    List<Long> findListIds(@Param("projectId") long projectId, Limit limit);
+
     @EntityGraph(attributePaths = "labels")
-    List<Issue> findByProjectIdOrderBySortOrderAscKeyAsc(long projectId);
+    List<Issue> findByIdIn(java.util.Collection<Long> ids);
     List<Issue> findByParentId(long parentId);
 
     /** 하위 이슈 수(보관 제외) — 전환 조건 "하위 이슈 모두 완료"(완료 상태가 하나도 없는 워크플로용). idx_issue_parent를 탄다 */
@@ -75,6 +79,13 @@ public interface IssueRepository extends JpaRepository<Issue, Long>, JpaSpecific
             """, nativeQuery = true)
     List<Long> findParticipantUserIds();
 
+    /** [type, status] — 프로젝트 이슈에 실제로 있는 타입·상태 조합. 설정 이관이 옮길 이슈만 읽을 때 쓴다 */
+    @Query("select distinct i.type, i.status from Issue i where i.projectId = :projectId")
+    List<Object[]> findTypeStatusPairs(@Param("projectId") long projectId);
+
+    @EntityGraph(attributePaths = "labels")
+    List<Issue> findByProjectIdAndTypeAndStatusOrderBySortOrderAscKeyAsc(long projectId, String type, String status);
+
     @Query("select coalesce(max(i.sortOrder), 0) from Issue i where i.projectId = :projectId")
     long findMaxSortOrderByProjectId(@Param("projectId") long projectId);
 
@@ -90,18 +101,6 @@ public interface IssueRepository extends JpaRepository<Issue, Long>, JpaSpecific
              order by i.sortOrder asc, i.key asc
             """)
     List<Issue> findRankGroup(@Param("projectId") long projectId, @Param("sprintId") Long sprintId);
-
-    /** 보드 컬럼 그룹 = 프로젝트 + 스프린트 + 상태. */
-    @EntityGraph(attributePaths = "labels")
-    @Query("""
-            select i from Issue i
-             where i.projectId = :projectId
-               and ((:sprintId is null and i.sprintId is null) or i.sprintId = :sprintId)
-               and i.status = :status
-             order by i.sortOrder asc, i.key asc
-            """)
-    List<Issue> findBoardColumn(@Param("projectId") long projectId, @Param("sprintId") Long sprintId,
-                                @Param("status") String status);
 
     @Query("""
             select coalesce(max(i.sortOrder), 0) from Issue i

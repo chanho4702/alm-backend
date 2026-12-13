@@ -30,13 +30,13 @@ public class IssueSearchController {
 
     /**
      * 서버 검색·페이징. 목록 파라미터는 반복(`statuses=todo&statuses=done`)이나 콤마로 준다.
-     * `projectIds`가 없으면 접근 가능한 프로젝트 전체. `sort`: updated(기본)·created·due·priority·key·title·status·type,
+     * `projectIds`가 없으면 접근 가능한 프로젝트 전체. `sort`: updated(기본)·created·due·priority·key·title·status·type·rank(보드 순서),
      * `dir`: desc(기본)·asc. 모르는 `sort`는 400.
      */
     @Operation(summary = "이슈를 조건으로 검색한다",
             description = "`total`은 조건을 적용한 전체 건수다. 정렬은 기준마다 id 오름차순으로 끝을 묶어 페이지 경계가 흔들리지 않는다. "
                     + "`due` 정렬에서 마감일 없는 이슈는 방향과 무관하게 맨 뒤, `status` 정렬은 분류 순(할 일 → 진행 → 완료) 다음 상태 id 순, "
-                    + "`title`은 대소문자를 무시한다. 담당자 정렬은 지원하지 않는다(이름이 org-service에 있다).")
+                    + "`title`은 대소문자를 무시한다. `rank`는 보드·백로그의 순서(sortOrder, key)라 `dir=asc`로 쓴다. 담당자 정렬은 지원하지 않는다(이름이 org-service에 있다).")
     @GetMapping("/api/alm/issues/search")
     public IssuePageResponse search(
             @Parameter(description = "검색 대상 프로젝트. 비우면 접근 가능한 프로젝트 전체")
@@ -65,7 +65,9 @@ public class IssueSearchController {
             @RequestParam(required = false) String updatedSince,
             @Parameter(description = "트리아지 대기열 — 비우면 조건 없음, true면 대기열 이슈만, false면 대기열 밖만(보드·백로그). AQL triage와 같은 판정")
             @RequestParam(required = false) Boolean triage,
-            @Parameter(description = "정렬 기준 — updated(기본)·created·due·priority·key·title·status·type")
+            @Parameter(description = "true면 스프린트 없는 이슈만(백로그). `sprintId`와 함께 주면 0건")
+            @RequestParam(required = false) Boolean noSprint,
+            @Parameter(description = "정렬 기준 — updated(기본)·created·due·priority·key·title·status·type·rank(보드 순서)")
             @RequestParam(required = false) String sort,
             @Parameter(description = "정렬 방향 — desc(기본)·asc") @RequestParam(required = false) String dir,
             @Parameter(description = "0부터 세는 페이지 번호") @RequestParam(defaultValue = "0") int page,
@@ -74,7 +76,7 @@ public class IssueSearchController {
         return search.search(userId(jwt), new IssueSearchService.Criteria(
                 projectIds, text, statuses, statusCategories, openOnly, priorities, types, assignees, labels,
                 componentIds, sprintId, parentId, fixVersionId, date("dueBefore", dueBefore), date("dueFrom", dueFrom),
-                date("dueTo", dueTo), instant("updatedSince", updatedSince), sort, dir, triage), page, size);
+                date("dueTo", dueTo), instant("updatedSince", updatedSince), sort, dir, triage, noSprint), page, size);
     }
 
     /**
@@ -108,11 +110,13 @@ public class IssueSearchController {
             @Parameter(description = "마감일 ≤ 이 날짜(YYYY-MM-DD, 포함)") @RequestParam(required = false) String dueTo,
             @Parameter(description = "이 시각 이후 수정(ISO-8601 시각, 포함)") @RequestParam(required = false) String updatedSince,
             @Parameter(description = "트리아지 대기열 — 검색과 같은 규칙") @RequestParam(required = false) Boolean triage,
+            @Parameter(description = "true면 스프린트 없는 이슈만(백로그). `sprintId`와 함께 주면 0건")
+            @RequestParam(required = false) Boolean noSprint,
             @AuthenticationPrincipal Jwt jwt) {
         return search.aggregate(userId(jwt), new IssueSearchService.Criteria(
                 projectIds, text, statuses, statusCategories, openOnly, priorities, types, assignees, labels,
                 componentIds, sprintId, parentId, fixVersionId, date("dueBefore", dueBefore), date("dueFrom", dueFrom),
-                date("dueTo", dueTo), instant("updatedSince", updatedSince), null, null, triage), groupBy);
+                date("dueTo", dueTo), instant("updatedSince", updatedSince), null, null, triage, noSprint), groupBy);
     }
 
     /** 라벨 선택지 — 목록 화면이 프로젝트 이슈 전량을 읽어 라벨을 모으지 않게 한다 */

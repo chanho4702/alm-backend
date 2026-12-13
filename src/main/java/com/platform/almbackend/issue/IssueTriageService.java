@@ -226,7 +226,7 @@ public class IssueTriageService {
     }
 
     private long backlogEnd(long projectId) {
-        return issues.findMaxSortOrderInRankGroup(projectId, null) + 1;
+        return IssueRankGroups.after(issues.findMaxSortOrderInRankGroup(projectId, null));
     }
 
     /** 그 이슈 타입 워크플로(C5)에서 순서상 첫 완료 의미 상태 — 없으면 끝낼 수 없다 */

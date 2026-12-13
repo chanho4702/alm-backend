@@ -414,7 +414,7 @@ public class Issue {
         this.sortOrder = sortOrder;
     }
 
-    /** 같은 그룹의 다른 이슈들을 1..n으로 다시 매길 때 쓴다. */
+    /** 랭크 그룹 안의 순서 번호만 바꾼다. */
     public void resequence(long sortOrder) {
         this.sortOrder = sortOrder;
     }

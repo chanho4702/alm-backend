@@ -4,6 +4,7 @@ import com.platform.almbackend.domain.IssueCommit;
 import com.platform.almbackend.domain.PriorityDef;
 import com.platform.almbackend.domain.StatusCategory;
 import com.platform.almbackend.domain.StatusDef;
+import com.platform.almbackend.issue.TwoCharSearch;
 import com.platform.almbackend.search.aql.AqlAst.Node;
 import com.platform.almbackend.search.aql.AqlAst.Value;
 import jakarta.persistence.criteria.CriteriaBuilder;
@@ -49,12 +50,15 @@ final class AqlSpecification {
     private final List<Long> scopeIds;
     /** 범위가 전역(null)일 때 따로 빼는 프로젝트 — 휴지통 */
     private final List<Long> excludedProjectIds;
+    private final TwoCharSearch twoChar;
 
     private Root<AqlIssueRow> root;
     private CriteriaQuery<?> query;
     private CriteriaBuilder cb;
 
-    AqlSpecification(AqlResolver.Session session, List<Long> scopeIds, List<Long> excludedProjectIds) {
+    AqlSpecification(AqlResolver.Session session, List<Long> scopeIds, List<Long> excludedProjectIds,
+                     TwoCharSearch twoChar) {
+        this.twoChar = twoChar;
         this.session = session;
         this.scopeIds = scopeIds;
         this.excludedProjectIds = excludedProjectIds == null ? List.of() : excludedProjectIds;
@@ -193,7 +197,10 @@ final class AqlSpecification {
     // ── 포함(~) ──
 
     private Predicate contains(AqlFields.Field field, Value value, int position) {
-        String like = "%" + escapeLike(session.text(value).trim().toLowerCase(Locale.ROOT)) + "%";
+        String term = session.text(value).trim().toLowerCase(Locale.ROOT);
+        Predicate indexed = twoCharContains(field, term);
+        if (indexed != null) return indexed;
+        String like = "%" + escapeLike(term) + "%";
         return switch (field.name()) {
             case "text" -> cb.or(
                     like(root.get("title"), like),
@@ -201,6 +208,17 @@ final class AqlSpecification {
             case "summary" -> like(root.get("title"), like);
             case "key" -> like(root.get("key"), like);
             default -> throw AqlException.at(position, "'~'는 텍스트 필드에만 쓸 수 있습니다 (" + field.name() + ")");
+        };
+    }
+
+    /** 두 글자 검색어는 V51 인덱스로 — LIKE와 같은 행을 고른다. 쓸 수 없으면 null */
+    private Predicate twoCharContains(AqlFields.Field field, String term) {
+        Path<Long> id = root.get("id");
+        return switch (field.name()) {
+            case "text" -> twoChar.contains(cb, id, term, TwoCharSearch.Field.TITLE, TwoCharSearch.Field.DESCRIPTION);
+            case "summary" -> twoChar.contains(cb, id, term, TwoCharSearch.Field.TITLE);
+            case "key" -> twoChar.contains(cb, id, term, TwoCharSearch.Field.KEY);
+            default -> null;
         };
     }
 

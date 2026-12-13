@@ -27,6 +27,7 @@ import com.platform.almbackend.attachment.AttachmentService;
 import com.platform.almbackend.repository.IssueRepository;
 import com.platform.almbackend.triage.TriageAdmission;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,6 +39,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.HashMap;
 import java.util.Objects;
 
 /**
@@ -48,6 +50,9 @@ import java.util.Objects;
 @RequiredArgsConstructor
 @Transactional
 public class IssueService {
+    /** 프로젝트 이슈 목록(GET /projects/{id}/issues)이 한 번에 내주는 최대 건수 — 넘으면 400으로 검색 API를 안내한다 */
+    static final int MAX_LIST = 5000;
+
     private final IssueRepository issues;
     private final ProjectService projectService;
     private final SprintService sprintService;
@@ -71,10 +76,17 @@ public class IssueService {
         projectService.requireProject(projectId);
         projectService.require(userId, projectId, AlmAction.VIEW);
         // 트리아지 대기열(V35)은 일반 워크플로 밖이다 — 보드·백로그가 읽는 목록에 넣지 않는다(대기열은 /triage)
-        return issues.findByProjectIdOrderBySortOrderAscKeyAsc(projectId).stream()
-                .filter(issue -> !issue.inTriage())
-                .map(IssueResponse::from)
-                .toList();
+        // id를 상한보다 하나 더 읽어 판정하고 그 id만 올린다(ALM-2) — 건수와 본문을 따로 물으면 사이에 늘어난 만큼 상한을 넘는다
+        List<Long> ids = issues.findListIds(projectId, Limit.of(MAX_LIST + 1));
+        if (ids.size() > MAX_LIST) {
+            throw new IllegalArgumentException("이슈가 " + MAX_LIST + "건을 넘어 한 번에 조회할 수 없습니다. "
+                    + "검색 API(/api/alm/issues/search)로 나눠 조회하세요");
+        }
+        if (ids.isEmpty()) return List.of();
+        Map<Long, Issue> found = new HashMap<>();
+        for (Issue issue : issues.findByIdIn(ids)) found.put(issue.getId(), issue);
+        // 그 사이 보관·삭제된 이슈는 빠진다
+        return ids.stream().map(found::get).filter(Objects::nonNull).map(IssueResponse::from).toList();
     }
 
     @Transactional(readOnly = true)
@@ -116,7 +128,7 @@ public class IssueService {
         IssuePlanning.requireOrder(planning.startDate(), details == null ? null : details.dueDate());
         // 추정 척도(V39) — 척도 밖 포인트는 400
         planningSettings.assertPoints(projectId, planning.storyPoints());
-        long order = issues.findMaxSortOrderInRankGroup(projectId, sprintId) + 1;
+        long order = IssueRankGroups.after(issues.findMaxSortOrderInRankGroup(projectId, sprintId));
         List<Long> componentIds = componentService.validateForIssue(projectId, details == null ? null : details.componentIds());
         Issue fresh = Issue.of(
                 projectId,
@@ -267,6 +279,7 @@ public class IssueService {
         boolean regrouped = !Objects.equals(status, issue.getStatus())
                 || !Objects.equals(sprintId, previousSprintId);
         long order = issue.getSortOrder();
+        IssueRankGroups.Slot from = IssueRankGroups.Slot.of(issue);
         issue.edit(
                 request.title().trim(),
                 normalizeDescription(request.description()),
@@ -287,15 +300,7 @@ public class IssueService {
         // 전환 검증은 요청 값을 반영한 뒤, 후처리는 검증 뒤(지라와 같은 순서)
         workflow.assertValidators(used, issue);
         workflow.applyPostFunctions(used, issue, userId);
-        if (regrouped) {
-            List<Issue> source = Objects.equals(previousSprintId, sprintId)
-                    ? List.of()
-                    : rankGroups.without(issue, previousSprintId);
-            List<Issue> group = rankGroups.without(issue, sprintId);
-            group.add(IssueRankGroups.afterLastOfStatus(group, status), issue);
-            IssueRankGroups.resequence(group);
-            IssueRankGroups.resequence(source);
-        }
+        if (regrouped) rankGroups.placeAtColumnEnd(issue, from, status);
         changeLog.recordChanges(userId, issue, previousStatus, previousSprintId);
         activityLog.recordUpdate(userId, snapshotBefore, issue);
         IssuePlanning.recordActivity(activityLog, userId, issue, previousStart, previousPoints);

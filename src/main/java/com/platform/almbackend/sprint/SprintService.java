@@ -3,6 +3,7 @@ package com.platform.almbackend.sprint;
 import com.platform.common.error.ConflictException;
 import com.platform.common.error.NotFoundException;
 import com.platform.almbackend.domain.Issue;
+import com.platform.almbackend.issue.IssueRankGroups;
 import com.platform.almbackend.domain.Project;
 import com.platform.almbackend.domain.Sprint;
 import com.platform.almbackend.domain.SprintState;
@@ -27,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
@@ -41,6 +42,7 @@ import java.util.Set;
 public class SprintService {
     private final SprintRepository sprints;
     private final IssueRepository issues;
+    private final IssueRankGroups rankGroups;
     private final ProjectRepository projects;
     private final ProjectService projectService;
     private final IssueChangeLogService changeLog;
@@ -172,23 +174,17 @@ public class SprintService {
         if ("next".equals(carryMode) && next != null) targetSprintId = next.getId();
         int moved = 0;
         long targetOrder = issues.findMaxSortOrderInRankGroup(locked.getProjectId(), targetSprintId);
-        List<Issue> retained = new ArrayList<>();
         for (Issue issue : issues.findRankGroup(locked.getProjectId(), sprintId)) {
-            if (doneStatuses.contains(issue.getStatus())) {
-                retained.add(issue);
-            } else if (targetSprintId == null) {
-                issue.moveToBacklog(++targetOrder);
+            if (doneStatuses.contains(issue.getStatus())) continue; // 끝난 이슈는 남고, 자리도 그대로다
+            if (targetSprintId == null) {
+                issue.moveToBacklog(targetOrder = IssueRankGroups.after(targetOrder));
                 changeLog.recordChanges(userId, issue, issue.getStatus(), sprintId, completedAt);
                 moved++;
             } else {
-                issue.moveToSprint(targetSprintId, ++targetOrder);
+                issue.moveToSprint(targetSprintId, targetOrder = IssueRankGroups.after(targetOrder));
                 changeLog.recordChanges(userId, issue, issue.getStatus(), sprintId, completedAt);
                 moved++;
             }
-        }
-        // 남은 이슈 사이에 구멍이 생기므로 스프린트 그룹도 다시 조밀하게 만든다.
-        for (int i = 0; i < retained.size(); i++) {
-            retained.get(i).resequence(i + 1L);
         }
         locked.complete(completedAt);
         changed(userId, locked, "completed");
@@ -199,7 +195,7 @@ public class SprintService {
 
     /**
      * 예정(시작 전) 스프린트 삭제(F-10) — 잘못 만든 스프린트를 치운다. 들어 있던 이슈는 원래 순서 그대로 백로그
-     * 맨 위로 돌아가고, 백로그 전체를 1..n으로 다시 매긴다. 진행 중·완료 스프린트는 리포트(번다운·벨로시티)의
+     * 맨 위로 돌아간다. 진행 중·완료 스프린트는 리포트(번다운·벨로시티)의
      * 원천이라 지우지 않는다(409). 프로젝트 관리자만 한다(지라: 백로그 스프린트 ⋯ → 삭제).
      */
     public void delete(long userId, long sprintId) {
@@ -212,18 +208,13 @@ public class SprintService {
         }
         long projectId = locked.getProjectId();
         List<Issue> moved = issues.findRankGroup(projectId, sprintId);
-        List<Issue> backlog = new ArrayList<>(moved);
-        backlog.addAll(issues.findRankGroup(projectId, null));
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        long order = 0;
-        for (Issue issue : backlog) {
-            if (moved.contains(issue)) {
-                issue.moveToBacklog(++order);
-                changeLog.recordChanges(userId, issue, issue.getStatus(), sprintId, now);
-            } else {
-                issue.resequence(++order);
-            }
-        }
+        Iterator<Issue> rest = moved.iterator();
+        rankGroups.placeOnTop(projectId, null, moved.size(), order -> {
+            Issue issue = rest.next();
+            issue.moveToBacklog(order);
+            changeLog.recordChanges(userId, issue, issue.getStatus(), sprintId, now);
+        });
         issues.flush();
         changed(userId, locked, "deleted");
         sprints.delete(locked);
